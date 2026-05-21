@@ -66,7 +66,8 @@ class SubtitleOverlay(QWidget):
             self._translated_label.setText(translated)
 
         self.show()
-        self._timer.start(self._subtitle_duration * 1000)
+        # Keep subtitle visible — cleared by next show_subtitle call or long timeout
+        self._timer.start(15000)  # 15s fallback clear
 
     def set_mode(self, mode: str):
         self._mode = mode

@@ -42,6 +42,8 @@ class AudioPlayback:
     audio: bytes
     text: str
     is_complete: bool = True
+    sample_rate: int = 24000
+    channels: int = 1
 
 
 class BaseASREngine(ABC):

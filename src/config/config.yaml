@@ -12,10 +12,10 @@ display:
   subtitle_duration: 5
 pipeline:
   asr:
-    engine: auto
-    language: auto
+    engine: faster-whisper
+    language: en
     model: medium
-    online_priority: aliyun
+    online_priority: iflytek
   translation:
     engine: deepseek
     online_priority: deepseek

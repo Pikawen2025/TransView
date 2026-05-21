@@ -83,12 +83,15 @@ class AudioController:
             self._fade_to(self._original_volume, self._fade_duration)
             self._original_volume = None
 
-    def play_audio(self, audio: bytes, sample_rate: int = 24000) -> None:
+    def play_audio(self, audio: bytes, sample_rate: int = 24000,
+                   channels: int = 2) -> None:
         """Play synthesized TTS audio through speakers."""
         if not audio:
             return
 
         audio_np = np.frombuffer(audio, dtype=np.int16).astype(np.float32) / 32768.0
+        if channels == 2:
+            audio_np = audio_np.reshape(-1, 2)
 
         self.duck()
 

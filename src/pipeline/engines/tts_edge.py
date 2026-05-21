@@ -1,17 +1,18 @@
 import asyncio
 import io
-import re
+import logging
+import miniaudio
 from src.pipeline.engines.base import BaseTTSEngine, TranslatedSegment, AudioPlayback
+
+logger = logging.getLogger("pipeline")
 
 
 class EdgeTTSEngine(BaseTTSEngine):
-    """Microsoft Edge TTS engine with SSML support for natural-sounding speech.
+    """Microsoft Edge TTS engine.
 
-    SSML features used:
-    - <prosody rate> for natural speaking speed (slightly faster than default)
-    - <prosody pitch> for varied intonation
-    - <break> for natural pauses between sentences
-    - Sentence-aware text processing
+    Decodes the MP3 stream from Edge TTS into raw PCM int16 for playback.
+    Uses plain text (not SSML) — SSML causes Edge TTS to produce absurdly
+    long silences, inflating audio duration by 2.5x–10x.
     """
 
     def __init__(self, voice: str = "zh-CN-XiaoxiaoNeural", rate: str = "+10%", pitch: str = "+0Hz"):
@@ -25,42 +26,28 @@ class EdgeTTSEngine(BaseTTSEngine):
     async def _async_synthesize(self, segment: TranslatedSegment) -> AudioPlayback:
         import edge_tts
 
-        ssml = self._build_ssml(segment.translated)
-        communicate = edge_tts.Communicate(ssml, self._voice)
-        buf = io.BytesIO()
+        communicate = edge_tts.Communicate(segment.translated, self._voice)
+        mp3_buf = io.BytesIO()
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
-                buf.write(chunk["data"])
-        return AudioPlayback(audio=buf.getvalue(), text=segment.translated)
+                mp3_buf.write(chunk["data"])
 
-    def _build_ssml(self, text: str) -> str:
-        """Wrap text in SSML for natural, human-like speech delivery.
+        mp3_data = mp3_buf.getvalue()
+        if not mp3_data:
+            return AudioPlayback(audio=b"", text=segment.translated)
 
-        Key adjustments for naturalness:
-        - Rate +10% for fluent, not-too-slow delivery
-        - Slight pitch variation for expressiveness
-        - 300ms breaks between sentences (natural pause)
-        - 150ms breaks after commas (breathing pause)
-        """
-        escaped = self._escape_xml(text)
-
-        # Add natural pauses: 300ms between sentences, 150ms after commas
-        escaped = re.sub(r"([。！？!?])", r"\1<break time='300ms'/>", escaped)
-        escaped = re.sub(r"([，,])", r"\1<break time='150ms'/>", escaped)
-
-        return (
-            f"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='zh-CN'>"
-            f"<voice name='{self._voice}'>"
-            f"<prosody rate='{self._rate}' pitch='{self._pitch}'>"
-            f"{escaped}"
-            f"</prosody>"
-            f"</voice>"
-            f"</speak>"
+        # Decode MP3 → PCM int16
+        decoded = miniaudio.decode(mp3_data)
+        pcm = memoryview(decoded.samples).tobytes()
+        logger.debug("TTS: %d bytes MP3 → %d bytes PCM (%d Hz, %d ch)",
+                      len(mp3_data), len(pcm),
+                      decoded.sample_rate, decoded.nchannels)
+        return AudioPlayback(
+            audio=pcm,
+            text=segment.translated,
+            sample_rate=decoded.sample_rate,
+            channels=decoded.nchannels,
         )
-
-    @staticmethod
-    def _escape_xml(text: str) -> str:
-        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
     def stop(self):
         pass
@@ -68,11 +55,11 @@ class EdgeTTSEngine(BaseTTSEngine):
     @property
     def voices(self) -> list[str]:
         return [
-            "zh-CN-XiaoxiaoNeural",   # 活泼女声
-            "zh-CN-YunxiNeural",       # 温柔男声
-            "zh-CN-YunyangNeural",     # 新闻男声
-            "zh-CN-XiaoyiNeural",      # 可爱女声
-            "zh-CN-YunjianNeural",     # 自然男声
+            "zh-CN-XiaoxiaoNeural",
+            "zh-CN-YunxiNeural",
+            "zh-CN-YunyangNeural",
+            "zh-CN-XiaoyiNeural",
+            "zh-CN-YunjianNeural",
         ]
 
     @property

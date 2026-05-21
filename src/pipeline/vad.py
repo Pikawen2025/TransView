@@ -63,7 +63,7 @@ class VoiceActivityDetector:
             elif self._speech_start is not None:
                 self._silence_accum += frame_duration
                 if self._silence_accum >= self.silence_duration:
-                    if self._speech_end - self._speech_start > 0.2:
+                    if self._speech_end - self._speech_start > 0.15:
                         yield SpeechSegment(
                             audio=audio[:0].tobytes(),  # placeholder
                             start_time=self._speech_start,
@@ -75,10 +75,11 @@ class VoiceActivityDetector:
             self._elapsed += frame_duration
             i += frame_size
 
-        # End of chunk: if still within a speech segment, yield it so that
-        # single-chunk callers (including the test suite) receive results
-        # without requiring an explicit flush().
-        if self._speech_start is not None and (self._elapsed - self._speech_start) > 0.2:
+        # End of chunk: do NOT yield mid-speech segments.
+        # Segments are only emitted after trailing silence (above)
+        # or when the max duration is reached to prevent unbounded buffering.
+        max_speech_dur = 4.0  # balance: enough context for ASR, acceptable latency
+        if self._speech_start is not None and (self._elapsed - self._speech_start) > max_speech_dur:
             yield SpeechSegment(
                 audio=audio[:0].tobytes(),  # placeholder
                 start_time=self._speech_start,

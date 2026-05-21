@@ -47,6 +47,7 @@ class PipelineOrchestrator:
         self._sample_rate = 16000
         self._running = False
         self._threads: list[threading.Thread] = []
+        self._tts_playing = threading.Event()  # set during TTS to pause VAD
 
     @property
     def is_running(self) -> bool:
@@ -123,12 +124,20 @@ class PipelineOrchestrator:
 
         if engine_name == "faster-whisper":
             from src.pipeline.engines.asr_faster_whisper import FasterWhisperEngine
-            logger.info("Loading faster-whisper model: %s", cfg["model"])
-            return FasterWhisperEngine(model_size=cfg["model"])
+            lang = cfg.get("language", "auto")
+            logger.info("Loading faster-whisper model: %s (lang=%s)", cfg["model"], lang)
+            return FasterWhisperEngine(
+                model_size=cfg["model"],
+                language=None if lang == "auto" else lang,
+            )
         elif engine_name == "aliyun":
             from src.pipeline.engines.asr_aliyun import AliyunASREngine
             keys = self._config["api_keys"]
-            return AliyunASREngine(keys.get("aliyun_access_key", ""), keys.get("aliyun_app_key", ""))
+            return AliyunASREngine(
+                access_key_id=keys.get("aliyun_app_key", ""),
+                access_key_secret=keys.get("aliyun_access_key", ""),
+                app_key=keys.get("aliyun_app_key", ""),
+            )
         elif engine_name == "iflytek":
             from src.pipeline.engines.asr_iflytek import iFlytekASREngine
             keys = self._config["api_keys"]
@@ -140,17 +149,29 @@ class PipelineOrchestrator:
                 if priority == "aliyun" and keys.get("aliyun_access_key"):
                     logger.info("Auto-selecting Aliyun ASR (online)")
                     from src.pipeline.engines.asr_aliyun import AliyunASREngine
-                    return AliyunASREngine(keys["aliyun_access_key"], keys["aliyun_app_key"])
+                    return AliyunASREngine(
+                        access_key_id=keys.get("aliyun_app_key", ""),
+                        access_key_secret=keys["aliyun_access_key"],
+                        app_key=keys.get("aliyun_app_key", ""),
+                    )
                 elif priority == "iflytek" and keys.get("iflytek_app_id"):
                     logger.info("Auto-selecting iFlytek ASR (online)")
                     from src.pipeline.engines.asr_iflytek import iFlytekASREngine
                     return iFlytekASREngine(keys["iflytek_app_id"], keys["iflytek_api_key"])
             logger.info("Auto-selecting faster-whisper (local fallback)")
             from src.pipeline.engines.asr_faster_whisper import FasterWhisperEngine
-            return FasterWhisperEngine(model_size=cfg["model"])
+            lang = cfg.get("language", "auto")
+            return FasterWhisperEngine(
+                model_size=cfg["model"],
+                language=None if lang == "auto" else lang,
+            )
         else:
             from src.pipeline.engines.asr_faster_whisper import FasterWhisperEngine
-            return FasterWhisperEngine(model_size=cfg["model"])
+            lang = cfg.get("language", "auto")
+            return FasterWhisperEngine(
+                model_size=cfg["model"],
+                language=None if lang == "auto" else lang,
+            )
 
     def _select_translate_engine(self):
         cfg = self._config["pipeline"]["translation"]
@@ -226,7 +247,7 @@ class PipelineOrchestrator:
         from collections import deque
         audio_buffer: deque = deque()
         audio_received = 0
-        rel_start: float | None = None  # first chunk wall-clock timestamp
+        rel_start: float | None = None
 
         self._vad.reset()
 
@@ -234,6 +255,10 @@ class PipelineOrchestrator:
             try:
                 chunk: AudioChunk = self._audio_queue.get(timeout=0.5)
             except queue.Empty:
+                continue
+
+            # Skip audio during TTS playback to prevent feedback loop
+            if self._tts_playing.is_set():
                 continue
 
             audio_received += 1
@@ -278,6 +303,8 @@ class PipelineOrchestrator:
                 logger.info("VAD: detected %d speech segment(s)", speech_count)
 
     def _asr_loop(self) -> None:
+        empty_count = 0
+        _fallback_tried = False
         while self._running:
             try:
                 segment = self._speech_queue.get(timeout=0.5)
@@ -293,8 +320,23 @@ class PipelineOrchestrator:
                     logger.info("ASR: recognized text=%r lang=%s conf=%.2f",
                                 text_segment.text[:80], text_segment.lang, text_segment.confidence)
                     self._text_queue.put(text_segment)
+                    empty_count = 0
                 else:
-                    logger.debug("ASR: empty recognition result, skipped")
+                    empty_count += 1
+                    logger.debug("ASR: empty recognition result, skipped (%d)", empty_count)
+                    if (empty_count >= 3 and not _fallback_tried
+                            and self._asr is not None and self._asr.is_online):
+                        logger.warning("ASR: online engine failing, falling back to faster-whisper")
+                        from src.pipeline.engines.asr_faster_whisper import FasterWhisperEngine
+                        cfg = self._config["pipeline"]["asr"]
+                        lang = cfg.get("language", "auto")
+                        self._asr = FasterWhisperEngine(
+                            model_size=cfg.get("model", "medium"),
+                            language=None if lang == "auto" else lang,
+                        )
+                        _fallback_tried = True
+                        empty_count = 0
+                        logger.info("ASR engine loaded: %s", type(self._asr).__name__)
             except Exception as e:
                 logger.error("ASR error: %s: %s", type(e).__name__, e)
 
@@ -332,20 +374,31 @@ class PipelineOrchestrator:
                         logger.info("TTS engine loaded: %s", type(self._tts).__name__)
                 if self._tts is not None:
                     try:
+                        logger.debug("TTS: synthesizing %d chars...",
+                                     len(segment.translated))
+                        self._tts_playing.set()  # pause VAD before synthesis+playback
                         playback = self._tts.synthesize(segment)
                         if playback.audio:
-                            threading.Thread(
-                                target=self._play_with_ducking,
-                                args=(playback.audio,),
-                                daemon=True,
-                            ).start()
+                            logger.info("TTS: playing %d bytes PCM (%d Hz, %d ch)",
+                                        len(playback.audio),
+                                        playback.sample_rate,
+                                        playback.channels)
+                            # Play synchronously so subtitle stays in sync with voice
+                            self._play_with_ducking(playback)
+                        else:
+                            self._tts_playing.clear()
                     except Exception as e:
+                        self._tts_playing.clear()
                         logger.error("TTS error: %s: %s", type(e).__name__, e)
 
-    def _play_with_ducking(self, audio: bytes) -> None:
+    def _play_with_ducking(self, playback) -> None:
         try:
             from src.pipeline.audio_controller import AudioController
             ctrl = AudioController()
-            ctrl.play_audio(audio)
+            ctrl.play_audio(playback.audio,
+                           sample_rate=playback.sample_rate,
+                           channels=playback.channels)
         except Exception as e:
             logger.error("Audio playback error: %s: %s", type(e).__name__, e)
+        finally:
+            self._tts_playing.clear()
