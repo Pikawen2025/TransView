@@ -206,7 +206,11 @@ class PipelineOrchestrator:
         cfg = self._config["pipeline"]["tts"]
         if cfg["engine"] == "edge-tts":
             from src.pipeline.engines.tts_edge import EdgeTTSEngine
-            return EdgeTTSEngine(cfg["voice"])
+            return EdgeTTSEngine(
+                voice=cfg.get("voice", "zh-CN-XiaoxiaoNeural"),
+                rate=cfg.get("rate", "+10%"),
+                pitch=cfg.get("pitch", "+0Hz"),
+            )
         elif cfg["engine"] == "pyttsx3":
             from src.pipeline.engines.tts_pyttsx3 import Pyttsx3Engine
             return Pyttsx3Engine()
@@ -312,6 +316,21 @@ class PipelineOrchestrator:
                     self._tts = self._select_tts_engine()
                 if self._tts is not None:
                     try:
-                        self._tts.synthesize(segment)
+                        playback = self._tts.synthesize(segment)
+                        if playback.audio:
+                            threading.Thread(
+                                target=self._play_with_ducking,
+                                args=(playback.audio,),
+                                daemon=True,
+                            ).start()
                     except Exception:
                         pass
+
+    def _play_with_ducking(self, audio: bytes) -> None:
+        """Play TTS audio while ducking system volume, restore when done."""
+        try:
+            from src.pipeline.audio_controller import AudioController
+            ctrl = AudioController()
+            ctrl.play_audio(audio)
+        except Exception:
+            pass

@@ -1,0 +1,27 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git -C \"C:/Users/loveh/Desktop/001\" log --oneline -5)",
+      "Bash(bash *)",
+      "Bash(git init *)",
+      "Bash(git add *)",
+      "Bash(git commit -m ' *)",
+      "Bash(git config *)",
+      "Bash(git commit *)",
+      "Bash(git *)",
+      "Bash(python -m pytest tests/test_config.py -v)",
+      "Bash(pip install *)",
+      "Bash(echo \"Pytest run completed with exit code $?\")",
+      "Bash(python -c \"import numpy; print\\('numpy', numpy.__version__\\)\")",
+      "Bash(python -c \"import pytest; print\\('pytest', pytest.__version__\\)\")",
+      "Bash(python -m pytest tests/test_vad.py -v)",
+      "Bash(python -m pytest tests/test_asr.py -v)",
+      "Bash(python -m pytest tests/test_translate.py tests/test_tts.py -v)",
+      "Bash(python -m pytest tests/ -v)",
+      "Bash(python -m pytest tests/test_pipeline.py -v)",
+      "Bash(python -m pytest tests/test_pipeline.py tests/test_vad.py tests/test_config.py -v)",
+      "Bash(python -m pytest tests/ -v --tb=short)",
+      "Bash(python -m pytest tests/ -q)"
+    ]
+  }
+}

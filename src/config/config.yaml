@@ -11,6 +11,8 @@ pipeline:
   tts:
     engine: edge-tts
     voice: zh-CN-XiaoxiaoNeural
+    rate: "+10%"
+    pitch: "+0Hz"
     enabled: true
   vad:
     sensitivity: 0.5
