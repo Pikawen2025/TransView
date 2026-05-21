@@ -270,6 +270,10 @@ class PipelineOrchestrator:
                     )
                     self._speech_queue.put(speech_seg)
                     speech_count += 1
+                    if speech_count == 1:
+                        logger.info("VAD: seg dur=%.2fs, audio_samples=%d, audio_rms=%.4f",
+                                    seg.end_time - seg.start_time, len(seg_audio),
+                                    float(np.sqrt(np.mean(seg_audio.astype(np.float64)**2))))
             if speech_count > 0:
                 logger.info("VAD: detected %d speech segment(s)", speech_count)
 
