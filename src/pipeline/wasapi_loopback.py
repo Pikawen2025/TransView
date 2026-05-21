@@ -117,7 +117,7 @@ class WasapiLoopbackCapture:
                     else:
                         data = data.astype(np.float32).ravel()
                     # Apply gain — WASAPI loopback levels can be very low
-                    data = np.clip(data * 8.0, -1.0, 1.0)
+                    data = np.clip(data * 15.0, -1.0, 1.0)
                     audio_bytes = data.tobytes()
                     if self._on_audio:
                         self._on_audio(

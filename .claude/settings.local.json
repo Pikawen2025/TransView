@@ -21,7 +21,12 @@
       "Bash(python -m pytest tests/test_pipeline.py -v)",
       "Bash(python -m pytest tests/test_pipeline.py tests/test_vad.py tests/test_config.py -v)",
       "Bash(python -m pytest tests/ -v --tb=short)",
-      "Bash(python -m pytest tests/ -q)"
+      "Bash(python -m pytest tests/ -q)",
+      "Bash(timeout 15 python src/main.py)",
+      "Bash(python src/main.py)",
+      "Bash(timeout 10 python -c ' *)",
+      "Bash(python *)",
+      "Bash(pip list *)"
     ]
   }
 }

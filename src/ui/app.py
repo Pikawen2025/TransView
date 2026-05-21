@@ -64,15 +64,6 @@ class TranslatorApp(QApplication):
 
         menu.addSeparator()
 
-        audio_menu = menu.addMenu("音频源")
-        loopback_action = audio_menu.addAction("系统音频 (Loopback)")
-        loopback_action.setCheckable(True)
-        loopback_action.setChecked(True)
-        loopback_action.triggered.connect(lambda: self._switch_audio_source("loopback"))
-        mic_action = audio_menu.addAction("麦克风")
-        mic_action.setCheckable(True)
-        mic_action.triggered.connect(lambda: self._switch_audio_source("microphone"))
-
         tts_action = menu.addAction("TTS 朗读")
         tts_action.setCheckable(True)
         tts_action.setChecked(self._config["pipeline"]["tts"]["enabled"])
@@ -97,15 +88,12 @@ class TranslatorApp(QApplication):
         )
 
     def _connect_pipeline(self):
-        # Default: try loopback first, fall back to microphone
-        mode = "loopback" if self._audio_capture.find_loopback_device() else "microphone"
-        started = self._audio_capture.start(self._orchestrator.feed_audio, mode=mode)
+        started = self._audio_capture.start(self._orchestrator.feed_audio, mode="loopback")
         if not started:
-            print("Audio capture failed — pipeline running without audio input.")
-            print("Right-click tray icon to configure audio source.")
+            print("Audio capture failed — no loopback device available.")
 
         # Show the overlay immediately so user knows app is running
-        self._overlay.show_subtitle("TransView 已启动", "等待音频...")
+        self._overlay.show_subtitle("TransView 已启动", "等待系统音频...")
 
         self._update_timer = QTimer()
         self._update_timer.timeout.connect(self._poll_subtitles)
@@ -140,21 +128,6 @@ class TranslatorApp(QApplication):
     def _switch_mode(self, mode: str):
         self._config["display"]["mode"] = mode
         self._overlay.set_mode(mode)
-
-    def _switch_audio_source(self, source: str):
-        self._audio_capture.stop()
-        if source == "loopback":
-            if not self._audio_capture.find_loopback_device():
-                print("No loopback device available")
-                return
-            started = self._audio_capture.start(self._orchestrator.feed_audio, mode="loopback")
-        else:
-            import sounddevice as sd
-            device = sd.default.device[0]  # default input (microphone)
-            started = self._audio_capture.start(self._orchestrator.feed_audio, mode="microphone", device=device)
-
-        if not started:
-            print(f"Failed to switch to {source}")
 
     def _toggle_tts(self, enabled: bool):
         self._config["pipeline"]["tts"]["enabled"] = enabled

@@ -1,33 +1,31 @@
+api_keys:
+  aliyun_access_key: 
+  aliyun_app_key: 
+  deepseek_api_key: 
+  iflytek_api_key: 
+  iflytek_app_id: 
+  volcengine_access_key: ''
+display:
+  font_size: 20
+  mode: overlay
+  opacity: 0.75
+  subtitle_duration: 5
 pipeline:
   asr:
     engine: auto
-    model: medium
     language: auto
+    model: medium
     online_priority: aliyun
   translation:
-    engine: auto
-    target_lang: zh-CN
+    engine: deepseek
     online_priority: deepseek
+    target_lang: zh-CN
   tts:
-    engine: edge-tts
-    voice: zh-CN-XiaoxiaoNeural
-    rate: "+10%"
-    pitch: "+0Hz"
     enabled: true
+    engine: edge-tts
+    pitch: +0Hz
+    rate: +10%
+    voice: zh-CN-XiaoxiaoNeural
   vad:
     sensitivity: 0.5
     silence_duration: 0.5
-
-display:
-  mode: overlay
-  subtitle_duration: 5
-  font_size: 20
-  opacity: 0.85
-
-api_keys:
-  aliyun_access_key: ""
-  aliyun_app_key: ""
-  iflytek_app_id: ""
-  iflytek_api_key: ""
-  deepseek_api_key: ""
-  volcengine_access_key: ""
