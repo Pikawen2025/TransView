@@ -89,7 +89,9 @@ class TranslatorApp(QApplication):
         self._tray.show()
 
     def _connect_pipeline(self):
-        started = self._audio_capture.start(self._orchestrator.feed_audio)
+        # Default: try loopback first, fall back to microphone
+        mode = "loopback" if self._audio_capture.find_loopback_device() else "microphone"
+        started = self._audio_capture.start(self._orchestrator.feed_audio, mode=mode)
         if not started:
             print("Audio capture failed — pipeline running without audio input.")
             print("Right-click tray icon to configure audio source.")
@@ -128,20 +130,17 @@ class TranslatorApp(QApplication):
         self._overlay.set_mode(mode)
 
     def _switch_audio_source(self, source: str):
-        import sounddevice as sd
-
         self._audio_capture.stop()
         if source == "loopback":
-            device = self._audio_capture.find_loopback_device()
+            if not self._audio_capture.find_loopback_device():
+                print("No loopback device available")
+                return
+            started = self._audio_capture.start(self._orchestrator.feed_audio, mode="loopback")
         else:
+            import sounddevice as sd
             device = sd.default.device[0]  # default input (microphone)
+            started = self._audio_capture.start(self._orchestrator.feed_audio, mode="microphone", device=device)
 
-        if device is not None:
-            self._audio_capture._device = device
-        else:
-            self._audio_capture._device = None
-
-        started = self._audio_capture.start(self._orchestrator.feed_audio)
         if not started:
             print(f"Failed to switch to {source}")
 
