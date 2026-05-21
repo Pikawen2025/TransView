@@ -4,9 +4,6 @@ import threading
 import numpy as np
 
 from src.pipeline.engines.base import AudioChunk, SpeechSegment
-from src.pipeline.engines.asr_faster_whisper import FasterWhisperEngine
-from src.pipeline.engines.translate_nllb import NLLBEngine
-from src.pipeline.engines.tts_pyttsx3 import Pyttsx3Engine
 from src.pipeline.vad import VoiceActivityDetector
 
 
@@ -21,6 +18,7 @@ class PipelineOrchestrator:
     """
 
     def __init__(self, config: dict):
+        self._config = config
         pipeline_cfg = config.get("pipeline", {})
 
         # ---- inter-stage queues ----
@@ -32,23 +30,18 @@ class PipelineOrchestrator:
         # Public-facing output – consumers poll this for subtitles / overlay
         self.subtitle_queue: queue.Queue = queue.Queue(maxsize=100)
 
-        # ---- engines (local-only for now) ----
+        # ---- engines (created lazily via _select_* methods) ----
         vad_cfg = pipeline_cfg.get("vad", {})
         self._vad = VoiceActivityDetector(
             sensitivity=vad_cfg.get("sensitivity", 0.5),
             silence_duration=vad_cfg.get("silence_duration", 0.5),
         )
-        self._asr = FasterWhisperEngine(model_size="tiny")
-        self._translator = NLLBEngine()
+        self._asr = None
+        self._translator = None
 
         tts_cfg = pipeline_cfg.get("tts", {})
         self._tts_enabled = tts_cfg.get("enabled", False)
         self._tts = None
-        if self._tts_enabled:
-            try:
-                self._tts = Pyttsx3Engine()
-            except Exception:
-                self._tts_enabled = False
 
         # ---- audio config ----
         self._sample_rate = 16000
@@ -148,6 +141,97 @@ class PipelineOrchestrator:
         return np.array([], dtype=np.float32)
 
     # ------------------------------------------------------------------
+    # engine selection
+    # ------------------------------------------------------------------
+
+    def _select_asr_engine(self):
+        cfg = self._config["pipeline"]["asr"]
+        if cfg["engine"] == "faster-whisper":
+            from src.pipeline.engines.asr_faster_whisper import FasterWhisperEngine
+            return FasterWhisperEngine(model_size=cfg["model"])
+        elif cfg["engine"] == "aliyun":
+            from src.pipeline.engines.asr_aliyun import AliyunASREngine
+            keys = self._config["api_keys"]
+            return AliyunASREngine(keys.get("aliyun_access_key", ""), keys.get("aliyun_app_key", ""))
+        elif cfg["engine"] == "iflytek":
+            from src.pipeline.engines.asr_iflytek import iFlytekASREngine
+            keys = self._config["api_keys"]
+            return iFlytekASREngine(keys.get("iflytek_app_id", ""), keys.get("iflytek_api_key", ""))
+        elif cfg["engine"] == "auto":
+            if self._check_network():
+                keys = self._config["api_keys"]
+                priority = cfg["online_priority"]
+                if priority == "aliyun" and keys.get("aliyun_access_key"):
+                    from src.pipeline.engines.asr_aliyun import AliyunASREngine
+                    return AliyunASREngine(keys["aliyun_access_key"], keys["aliyun_app_key"])
+                elif priority == "iflytek" and keys.get("iflytek_app_id"):
+                    from src.pipeline.engines.asr_iflytek import iFlytekASREngine
+                    return iFlytekASREngine(keys["iflytek_app_id"], keys["iflytek_api_key"])
+            from src.pipeline.engines.asr_faster_whisper import FasterWhisperEngine
+            return FasterWhisperEngine(model_size=cfg["model"])
+        else:
+            from src.pipeline.engines.asr_faster_whisper import FasterWhisperEngine
+            return FasterWhisperEngine(model_size=cfg["model"])
+
+    def _select_translate_engine(self):
+        cfg = self._config["pipeline"]["translation"]
+        if cfg["engine"] == "nllb":
+            from src.pipeline.engines.translate_nllb import NLLBEngine
+            return NLLBEngine()
+        elif cfg["engine"] == "deepseek":
+            from src.pipeline.engines.translate_deepseek import DeepSeekEngine
+            return DeepSeekEngine(self._config["api_keys"].get("deepseek_api_key", ""))
+        elif cfg["engine"] == "volcengine":
+            from src.pipeline.engines.translate_volcengine import VolcengineTranslateEngine
+            return VolcengineTranslateEngine(self._config["api_keys"].get("volcengine_access_key", ""))
+        elif cfg["engine"] == "auto":
+            if self._check_network():
+                keys = self._config["api_keys"]
+                priority = cfg["online_priority"]
+                if priority == "deepseek" and keys.get("deepseek_api_key"):
+                    from src.pipeline.engines.translate_deepseek import DeepSeekEngine
+                    return DeepSeekEngine(keys["deepseek_api_key"])
+                elif priority == "volcengine" and keys.get("volcengine_access_key"):
+                    from src.pipeline.engines.translate_volcengine import VolcengineTranslateEngine
+                    return VolcengineTranslateEngine(keys["volcengine_access_key"])
+            from src.pipeline.engines.translate_nllb import NLLBEngine
+            return NLLBEngine()
+        else:
+            from src.pipeline.engines.translate_nllb import NLLBEngine
+            return NLLBEngine()
+
+    def _select_tts_engine(self):
+        if not self._config["pipeline"]["tts"]["enabled"]:
+            return None
+        cfg = self._config["pipeline"]["tts"]
+        if cfg["engine"] == "edge-tts":
+            from src.pipeline.engines.tts_edge import EdgeTTSEngine
+            return EdgeTTSEngine(cfg["voice"])
+        elif cfg["engine"] == "pyttsx3":
+            from src.pipeline.engines.tts_pyttsx3 import Pyttsx3Engine
+            return Pyttsx3Engine()
+        elif cfg["engine"] == "aliyun":
+            from src.pipeline.engines.tts_aliyun import AliyunTTSEngine
+            keys = self._config["api_keys"]
+            return AliyunTTSEngine(keys.get("aliyun_access_key", ""), keys.get("aliyun_app_key", ""))
+        elif cfg["engine"] == "iflytek":
+            from src.pipeline.engines.tts_iflytek import iFlytekTTSEngine
+            keys = self._config["api_keys"]
+            return iFlytekTTSEngine(keys.get("iflytek_app_id", ""), keys.get("iflytek_api_key", ""))
+        else:
+            from src.pipeline.engines.tts_pyttsx3 import Pyttsx3Engine
+            return Pyttsx3Engine()
+
+    @staticmethod
+    def _check_network() -> bool:
+        try:
+            import socket
+            socket.create_connection(("8.8.8.8", 53), timeout=2)
+            return True
+        except OSError:
+            return False
+
+    # ------------------------------------------------------------------
     # stage loops (each runs in its own daemon thread)
     # ------------------------------------------------------------------
 
@@ -191,6 +275,8 @@ class PipelineOrchestrator:
                 continue
 
             try:
+                if self._asr is None:
+                    self._asr = self._select_asr_engine()
                 text_segment = self._asr.recognize(segment)
                 self._text_queue.put(text_segment)
             except Exception:
@@ -205,6 +291,8 @@ class PipelineOrchestrator:
                 continue
 
             try:
+                if self._translator is None:
+                    self._translator = self._select_translate_engine()
                 translated = self._translator.translate(segment)
                 self._translated_queue.put(translated)
             except Exception:
@@ -219,8 +307,11 @@ class PipelineOrchestrator:
 
             self.subtitle_queue.put(segment)
 
-            if self._tts_enabled and self._tts is not None:
-                try:
-                    self._tts.synthesize(segment)
-                except Exception:
-                    pass
+            if self._tts_enabled:
+                if self._tts is None:
+                    self._tts = self._select_tts_engine()
+                if self._tts is not None:
+                    try:
+                        self._tts.synthesize(segment)
+                    except Exception:
+                        pass
