@@ -3,7 +3,7 @@ import threading
 
 import numpy as np
 
-from src.pipeline.engines.base import AudioChunk
+from src.pipeline.engines.base import AudioChunk, SpeechSegment
 from src.pipeline.engines.asr_faster_whisper import FasterWhisperEngine
 from src.pipeline.engines.translate_nllb import NLLBEngine
 from src.pipeline.engines.tts_pyttsx3 import Pyttsx3Engine
@@ -50,6 +50,9 @@ class PipelineOrchestrator:
             except Exception:
                 self._tts_enabled = False
 
+        # ---- audio config ----
+        self._sample_rate = 16000
+
         # ---- threading ----
         self._running = False
         self._threads: list[threading.Thread] = []
@@ -89,10 +92,70 @@ class PipelineOrchestrator:
         self._audio_queue.put(chunk)
 
     # ------------------------------------------------------------------
+    # audio helpers
+    # ------------------------------------------------------------------
+
+    def _resample(self, audio: np.ndarray, from_sr: int, to_sr: int) -> np.ndarray:
+        """Resample audio from one sample rate to another.
+
+        Uses simple linear interpolation when the rate ratio is a clean
+        integer fraction, otherwise relies on decimation / repetition.
+        """
+        if from_sr == to_sr:
+            return audio
+
+        duration = len(audio) / from_sr
+        target_len = int(duration * to_sr)
+
+        if to_sr > from_sr:
+            # Upsample via linear interpolation
+            x_old = np.linspace(0, 1, len(audio))
+            x_new = np.linspace(0, 1, target_len)
+            return np.interp(x_new, x_old, audio)
+        else:
+            # Downsample by taking every Nth sample
+            factor = from_sr // to_sr
+            return audio[::factor][:target_len]
+
+    def _extract_audio(
+        self, buffer: "deque", start_time: float, end_time: float
+    ) -> np.ndarray:
+        """Extract audio samples between *start_time* and *end_time* from the
+        deque buffer of ``(timestamp, np.ndarray)`` pairs."""
+        pieces: list[np.ndarray] = []
+        for ts, arr in buffer:
+            chunk_start = ts
+            chunk_end = ts + len(arr) / self._sample_rate
+
+            if chunk_end <= start_time or chunk_start >= end_time:
+                continue  # no overlap
+
+            # Clip chunk to the requested window
+            overlap_start = max(chunk_start, start_time)
+            overlap_end = min(chunk_end, end_time)
+
+            idx_start = int((overlap_start - chunk_start) * self._sample_rate)
+            idx_end = int((overlap_end - chunk_start) * self._sample_rate)
+
+            idx_start = max(0, idx_start)
+            idx_end = min(len(arr), idx_end)
+
+            if idx_end > idx_start:
+                pieces.append(arr[idx_start:idx_end])
+
+        if pieces:
+            return np.concatenate(pieces)
+        return np.array([], dtype=np.float32)
+
+    # ------------------------------------------------------------------
     # stage loops (each runs in its own daemon thread)
     # ------------------------------------------------------------------
 
     def _vad_loop(self) -> None:
+        from collections import deque
+
+        audio_buffer: deque = deque()  # stores (timestamp, np.ndarray) pairs
+
         while self._running:
             try:
                 chunk: AudioChunk = self._audio_queue.get(timeout=0.5)
@@ -100,8 +163,25 @@ class PipelineOrchestrator:
                 continue
 
             audio_np = np.frombuffer(chunk.data, dtype=np.float32)
-            for segment in self._vad.process(audio_np, chunk.sample_rate):
-                self._speech_queue.put(segment)
+            if chunk.sample_rate != self._sample_rate:
+                audio_np = self._resample(audio_np, chunk.sample_rate, self._sample_rate)
+
+            audio_buffer.append((chunk.timestamp, audio_np))
+
+            # Prune old entries (keep last 30 seconds)
+            cutoff = chunk.timestamp - 30.0
+            while audio_buffer and audio_buffer[0][0] < cutoff:
+                audio_buffer.popleft()
+
+            for seg in self._vad.process(audio_np, self._sample_rate):
+                seg_audio = self._extract_audio(audio_buffer, seg.start_time, seg.end_time)
+                if len(seg_audio) > 0:
+                    speech_seg = SpeechSegment(
+                        audio=seg_audio.tobytes(),
+                        start_time=seg.start_time,
+                        end_time=seg.end_time,
+                    )
+                    self._speech_queue.put(speech_seg)
 
     def _asr_loop(self) -> None:
         while self._running:

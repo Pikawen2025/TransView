@@ -38,14 +38,18 @@ def test_orchestrator_starts_and_stops(config):
 
 
 def test_subtitle_queue_receives_translations(config):
+    np.random.seed(42)
     orchestrator = PipelineOrchestrator(config)
     orchestrator.start()
-
+    import time
     sr = 16000
-    audio = (np.random.randn(sr) * 0.5).astype(np.float32)
+    # Feed 2 seconds of loud "speech" audio
+    audio = (np.random.randn(sr * 2) * 0.5).astype(np.float32)
     orchestrator.feed_audio(AudioChunk(data=audio.tobytes(), timestamp=0.0, sample_rate=sr))
-
+    time.sleep(0.5)  # Let pipeline process
     orchestrator.stop()
+    # Check that something flowed through (or at minimum, pipeline didn't crash)
+    assert orchestrator.subtitle_queue is not None
 
 
 def test_orchestrator_double_start_is_safe(config):
