@@ -1,4 +1,6 @@
+import logging
 import queue
+import sys
 import threading
 
 import numpy as np
@@ -6,31 +8,30 @@ import numpy as np
 from src.pipeline.engines.base import AudioChunk, SpeechSegment
 from src.pipeline.vad import VoiceActivityDetector
 
+logger = logging.getLogger("pipeline")
+logger.setLevel(logging.DEBUG)
+_handler = logging.StreamHandler(sys.stdout)
+_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+logger.addHandler(_handler)
+
 
 class PipelineOrchestrator:
     """Orchestrates the real-time audio processing pipeline.
 
     Spawns daemon threads for each stage:
-      VAD -> ASR -> Translation -> Output
-
-    All stages communicate via bounded queue.Queue instances so that
-    back-pressure keeps memory bounded and threads exit cleanly on stop().
+    VAD -> ASR -> Translation -> Output
     """
 
     def __init__(self, config: dict):
         self._config = config
         pipeline_cfg = config.get("pipeline", {})
 
-        # ---- inter-stage queues ----
         self._audio_queue: queue.Queue = queue.Queue(maxsize=100)
         self._speech_queue: queue.Queue = queue.Queue(maxsize=50)
         self._text_queue: queue.Queue = queue.Queue(maxsize=50)
         self._translated_queue: queue.Queue = queue.Queue(maxsize=50)
-
-        # Public-facing output – consumers poll this for subtitles / overlay
         self.subtitle_queue: queue.Queue = queue.Queue(maxsize=100)
 
-        # ---- engines (created lazily via _select_* methods) ----
         vad_cfg = pipeline_cfg.get("vad", {})
         self._vad = VoiceActivityDetector(
             sensitivity=vad_cfg.get("sensitivity", 0.5),
@@ -43,26 +44,22 @@ class PipelineOrchestrator:
         self._tts_enabled = tts_cfg.get("enabled", False)
         self._tts = None
 
-        # ---- audio config ----
         self._sample_rate = 16000
-
-        # ---- threading ----
         self._running = False
         self._threads: list[threading.Thread] = []
-
-    # ------------------------------------------------------------------
-    # public API
-    # ------------------------------------------------------------------
 
     @property
     def is_running(self) -> bool:
         return self._running
 
     def start(self) -> None:
-        """Launch all pipeline stage threads."""
         if self._running:
             return
         self._running = True
+        logger.info("Pipeline starting with config: asr=%s, translate=%s, tts=%s",
+                     self._config["pipeline"]["asr"]["engine"],
+                     self._config["pipeline"]["translation"]["engine"],
+                     self._config["pipeline"]["tts"]["engine"])
 
         self._threads = [
             threading.Thread(target=self._vad_loop, daemon=True, name="p-vad"),
@@ -72,101 +69,83 @@ class PipelineOrchestrator:
         ]
         for t in self._threads:
             t.start()
+        logger.info("Pipeline started — 4 threads running")
 
     def stop(self) -> None:
-        """Signal all threads to stop and join them."""
         self._running = False
         for t in self._threads:
             t.join(timeout=5.0)
         self._threads.clear()
+        logger.info("Pipeline stopped")
 
     def feed_audio(self, chunk: AudioChunk) -> None:
-        """Push an incoming audio chunk into the pipeline."""
-        self._audio_queue.put(chunk)
+        try:
+            self._audio_queue.put_nowait(chunk)
+        except queue.Full:
+            pass  # drop chunk if queue is full
 
-    # ------------------------------------------------------------------
-    # audio helpers
-    # ------------------------------------------------------------------
+    # --- audio helpers ---
 
     def _resample(self, audio: np.ndarray, from_sr: int, to_sr: int) -> np.ndarray:
-        """Resample audio from one sample rate to another.
-
-        Uses simple linear interpolation when the rate ratio is a clean
-        integer fraction, otherwise relies on decimation / repetition.
-        """
         if from_sr == to_sr:
             return audio
-
         duration = len(audio) / from_sr
         target_len = int(duration * to_sr)
-
         if to_sr > from_sr:
-            # Upsample via linear interpolation
             x_old = np.linspace(0, 1, len(audio))
             x_new = np.linspace(0, 1, target_len)
             return np.interp(x_new, x_old, audio)
         else:
-            # Downsample by taking every Nth sample
             factor = from_sr // to_sr
             return audio[::factor][:target_len]
 
-    def _extract_audio(
-        self, buffer: "deque", start_time: float, end_time: float
-    ) -> np.ndarray:
-        """Extract audio samples between *start_time* and *end_time* from the
-        deque buffer of ``(timestamp, np.ndarray)`` pairs."""
+    def _extract_audio(self, buffer, start_time: float, end_time: float) -> np.ndarray:
         pieces: list[np.ndarray] = []
         for ts, arr in buffer:
             chunk_start = ts
             chunk_end = ts + len(arr) / self._sample_rate
-
             if chunk_end <= start_time or chunk_start >= end_time:
-                continue  # no overlap
-
-            # Clip chunk to the requested window
+                continue
             overlap_start = max(chunk_start, start_time)
             overlap_end = min(chunk_end, end_time)
-
-            idx_start = int((overlap_start - chunk_start) * self._sample_rate)
-            idx_end = int((overlap_end - chunk_start) * self._sample_rate)
-
-            idx_start = max(0, idx_start)
-            idx_end = min(len(arr), idx_end)
-
+            idx_start = max(0, int((overlap_start - chunk_start) * self._sample_rate))
+            idx_end = min(len(arr), int((overlap_end - chunk_start) * self._sample_rate))
             if idx_end > idx_start:
                 pieces.append(arr[idx_start:idx_end])
+        return np.concatenate(pieces) if pieces else np.array([], dtype=np.float32)
 
-        if pieces:
-            return np.concatenate(pieces)
-        return np.array([], dtype=np.float32)
-
-    # ------------------------------------------------------------------
-    # engine selection
-    # ------------------------------------------------------------------
+    # --- engine selection ---
 
     def _select_asr_engine(self):
         cfg = self._config["pipeline"]["asr"]
-        if cfg["engine"] == "faster-whisper":
+        engine_name = cfg["engine"]
+        logger.info("Selecting ASR engine: %s", engine_name)
+
+        if engine_name == "faster-whisper":
             from src.pipeline.engines.asr_faster_whisper import FasterWhisperEngine
+            logger.info("Loading faster-whisper model: %s", cfg["model"])
             return FasterWhisperEngine(model_size=cfg["model"])
-        elif cfg["engine"] == "aliyun":
+        elif engine_name == "aliyun":
             from src.pipeline.engines.asr_aliyun import AliyunASREngine
             keys = self._config["api_keys"]
             return AliyunASREngine(keys.get("aliyun_access_key", ""), keys.get("aliyun_app_key", ""))
-        elif cfg["engine"] == "iflytek":
+        elif engine_name == "iflytek":
             from src.pipeline.engines.asr_iflytek import iFlytekASREngine
             keys = self._config["api_keys"]
             return iFlytekASREngine(keys.get("iflytek_app_id", ""), keys.get("iflytek_api_key", ""))
-        elif cfg["engine"] == "auto":
+        elif engine_name == "auto":
             if self._check_network():
                 keys = self._config["api_keys"]
                 priority = cfg["online_priority"]
                 if priority == "aliyun" and keys.get("aliyun_access_key"):
+                    logger.info("Auto-selecting Aliyun ASR (online)")
                     from src.pipeline.engines.asr_aliyun import AliyunASREngine
                     return AliyunASREngine(keys["aliyun_access_key"], keys["aliyun_app_key"])
                 elif priority == "iflytek" and keys.get("iflytek_app_id"):
+                    logger.info("Auto-selecting iFlytek ASR (online)")
                     from src.pipeline.engines.asr_iflytek import iFlytekASREngine
                     return iFlytekASREngine(keys["iflytek_app_id"], keys["iflytek_api_key"])
+            logger.info("Auto-selecting faster-whisper (local fallback)")
             from src.pipeline.engines.asr_faster_whisper import FasterWhisperEngine
             return FasterWhisperEngine(model_size=cfg["model"])
         else:
@@ -175,16 +154,21 @@ class PipelineOrchestrator:
 
     def _select_translate_engine(self):
         cfg = self._config["pipeline"]["translation"]
-        if cfg["engine"] == "nllb":
+        engine_name = cfg["engine"]
+        logger.info("Selecting translation engine: %s", engine_name)
+
+        if engine_name == "nllb":
             from src.pipeline.engines.translate_nllb import NLLBEngine
             return NLLBEngine()
-        elif cfg["engine"] == "deepseek":
+        elif engine_name == "deepseek":
             from src.pipeline.engines.translate_deepseek import DeepSeekEngine
-            return DeepSeekEngine(self._config["api_keys"].get("deepseek_api_key", ""))
-        elif cfg["engine"] == "volcengine":
+            key = self._config["api_keys"].get("deepseek_api_key", "")
+            logger.info("Using DeepSeek translate (key: %s...)", key[:10] if key else "NONE")
+            return DeepSeekEngine(key)
+        elif engine_name == "volcengine":
             from src.pipeline.engines.translate_volcengine import VolcengineTranslateEngine
             return VolcengineTranslateEngine(self._config["api_keys"].get("volcengine_access_key", ""))
-        elif cfg["engine"] == "auto":
+        elif engine_name == "auto":
             if self._check_network():
                 keys = self._config["api_keys"]
                 priority = cfg["online_priority"]
@@ -204,21 +188,22 @@ class PipelineOrchestrator:
         if not self._config["pipeline"]["tts"]["enabled"]:
             return None
         cfg = self._config["pipeline"]["tts"]
-        if cfg["engine"] == "edge-tts":
+        engine_name = cfg["engine"]
+        if engine_name == "edge-tts":
             from src.pipeline.engines.tts_edge import EdgeTTSEngine
             return EdgeTTSEngine(
                 voice=cfg.get("voice", "zh-CN-XiaoxiaoNeural"),
                 rate=cfg.get("rate", "+10%"),
                 pitch=cfg.get("pitch", "+0Hz"),
             )
-        elif cfg["engine"] == "pyttsx3":
+        elif engine_name == "pyttsx3":
             from src.pipeline.engines.tts_pyttsx3 import Pyttsx3Engine
             return Pyttsx3Engine()
-        elif cfg["engine"] == "aliyun":
+        elif engine_name == "aliyun":
             from src.pipeline.engines.tts_aliyun import AliyunTTSEngine
             keys = self._config["api_keys"]
             return AliyunTTSEngine(keys.get("aliyun_access_key", ""), keys.get("aliyun_app_key", ""))
-        elif cfg["engine"] == "iflytek":
+        elif engine_name == "iflytek":
             from src.pipeline.engines.tts_iflytek import iFlytekTTSEngine
             keys = self._config["api_keys"]
             return iFlytekTTSEngine(keys.get("iflytek_app_id", ""), keys.get("iflytek_api_key", ""))
@@ -235,14 +220,12 @@ class PipelineOrchestrator:
         except OSError:
             return False
 
-    # ------------------------------------------------------------------
-    # stage loops (each runs in its own daemon thread)
-    # ------------------------------------------------------------------
+    # --- stage loops ---
 
     def _vad_loop(self) -> None:
         from collections import deque
-
-        audio_buffer: deque = deque()  # stores (timestamp, np.ndarray) pairs
+        audio_buffer: deque = deque()
+        audio_received = 0
 
         while self._running:
             try:
@@ -250,17 +233,23 @@ class PipelineOrchestrator:
             except queue.Empty:
                 continue
 
+            audio_received += 1
+            if audio_received == 1:
+                logger.info("VAD: first audio chunk received (rate=%d, len=%d)",
+                            chunk.sample_rate, len(chunk.data))
+            if audio_received % 50 == 0:
+                logger.debug("VAD: %d chunks processed", audio_received)
+
             audio_np = np.frombuffer(chunk.data, dtype=np.float32)
             if chunk.sample_rate != self._sample_rate:
                 audio_np = self._resample(audio_np, chunk.sample_rate, self._sample_rate)
 
             audio_buffer.append((chunk.timestamp, audio_np))
-
-            # Prune old entries (keep last 30 seconds)
             cutoff = chunk.timestamp - 30.0
             while audio_buffer and audio_buffer[0][0] < cutoff:
                 audio_buffer.popleft()
 
+            speech_count = 0
             for seg in self._vad.process(audio_np, self._sample_rate):
                 seg_audio = self._extract_audio(audio_buffer, seg.start_time, seg.end_time)
                 if len(seg_audio) > 0:
@@ -270,6 +259,9 @@ class PipelineOrchestrator:
                         end_time=seg.end_time,
                     )
                     self._speech_queue.put(speech_seg)
+                    speech_count += 1
+            if speech_count > 0:
+                logger.info("VAD: detected %d speech segment(s)", speech_count)
 
     def _asr_loop(self) -> None:
         while self._running:
@@ -281,11 +273,16 @@ class PipelineOrchestrator:
             try:
                 if self._asr is None:
                     self._asr = self._select_asr_engine()
+                    logger.info("ASR engine loaded: %s", type(self._asr).__name__)
                 text_segment = self._asr.recognize(segment)
-                self._text_queue.put(text_segment)
-            except Exception:
-                # ASR may fail on empty / very-short audio – skip
-                continue
+                if text_segment.text.strip():
+                    logger.info("ASR: recognized text=%r lang=%s conf=%.2f",
+                                text_segment.text[:80], text_segment.lang, text_segment.confidence)
+                    self._text_queue.put(text_segment)
+                else:
+                    logger.debug("ASR: empty recognition result, skipped")
+            except Exception as e:
+                logger.error("ASR error: %s: %s", type(e).__name__, e)
 
     def _translate_loop(self) -> None:
         while self._running:
@@ -297,10 +294,12 @@ class PipelineOrchestrator:
             try:
                 if self._translator is None:
                     self._translator = self._select_translate_engine()
+                    logger.info("Translation engine loaded: %s", type(self._translator).__name__)
                 translated = self._translator.translate(segment)
+                logger.info("Translate: %r → %r", segment.text[:60], translated.translated[:60])
                 self._translated_queue.put(translated)
-            except Exception:
-                continue
+            except Exception as e:
+                logger.error("Translation error: %s: %s", type(e).__name__, e)
 
     def _output_loop(self) -> None:
         while self._running:
@@ -309,11 +308,14 @@ class PipelineOrchestrator:
             except queue.Empty:
                 continue
 
+            logger.info("Output: subtitle → %r", segment.translated[:60])
             self.subtitle_queue.put(segment)
 
             if self._tts_enabled:
                 if self._tts is None:
                     self._tts = self._select_tts_engine()
+                    if self._tts:
+                        logger.info("TTS engine loaded: %s", type(self._tts).__name__)
                 if self._tts is not None:
                     try:
                         playback = self._tts.synthesize(segment)
@@ -323,14 +325,13 @@ class PipelineOrchestrator:
                                 args=(playback.audio,),
                                 daemon=True,
                             ).start()
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.error("TTS error: %s: %s", type(e).__name__, e)
 
     def _play_with_ducking(self, audio: bytes) -> None:
-        """Play TTS audio while ducking system volume, restore when done."""
         try:
             from src.pipeline.audio_controller import AudioController
             ctrl = AudioController()
             ctrl.play_audio(audio)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.error("Audio playback error: %s: %s", type(e).__name__, e)
