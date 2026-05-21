@@ -62,6 +62,17 @@ class TranslatorApp(QApplication):
 
         menu.addSeparator()
 
+        menu.addSeparator()
+
+        audio_menu = menu.addMenu("音频源")
+        loopback_action = audio_menu.addAction("系统音频 (Loopback)")
+        loopback_action.setCheckable(True)
+        loopback_action.setChecked(True)
+        loopback_action.triggered.connect(lambda: self._switch_audio_source("loopback"))
+        mic_action = audio_menu.addAction("麦克风")
+        mic_action.setCheckable(True)
+        mic_action.triggered.connect(lambda: self._switch_audio_source("microphone"))
+
         tts_action = menu.addAction("TTS 朗读")
         tts_action.setCheckable(True)
         tts_action.setChecked(self._config["pipeline"]["tts"]["enabled"])
@@ -78,7 +89,10 @@ class TranslatorApp(QApplication):
         self._tray.show()
 
     def _connect_pipeline(self):
-        self._audio_capture.start(self._orchestrator.feed_audio)
+        started = self._audio_capture.start(self._orchestrator.feed_audio)
+        if not started:
+            print("Audio capture failed — pipeline running without audio input.")
+            print("Right-click tray icon to configure audio source.")
         self._update_timer = QTimer()
         self._update_timer.timeout.connect(self._poll_subtitles)
         self._update_timer.start(100)
@@ -112,6 +126,24 @@ class TranslatorApp(QApplication):
     def _switch_mode(self, mode: str):
         self._config["display"]["mode"] = mode
         self._overlay.set_mode(mode)
+
+    def _switch_audio_source(self, source: str):
+        import sounddevice as sd
+
+        self._audio_capture.stop()
+        if source == "loopback":
+            device = self._audio_capture.find_loopback_device()
+        else:
+            device = sd.default.device[0]  # default input (microphone)
+
+        if device is not None:
+            self._audio_capture._device = device
+        else:
+            self._audio_capture._device = None
+
+        started = self._audio_capture.start(self._orchestrator.feed_audio)
+        if not started:
+            print(f"Failed to switch to {source}")
 
     def _toggle_tts(self, enabled: bool):
         self._config["pipeline"]["tts"]["enabled"] = enabled
