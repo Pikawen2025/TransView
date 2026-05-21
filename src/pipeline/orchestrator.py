@@ -237,10 +237,14 @@ class PipelineOrchestrator:
             if audio_received == 1:
                 logger.info("VAD: first audio chunk received (rate=%d, len=%d)",
                             chunk.sample_rate, len(chunk.data))
-            if audio_received % 50 == 0:
-                logger.debug("VAD: %d chunks processed", audio_received)
 
             audio_np = np.frombuffer(chunk.data, dtype=np.float32)
+
+            if audio_received % 200 == 0:
+                rms = float(np.sqrt(np.mean(audio_np.astype(np.float64) ** 2)))
+                peak = float(np.abs(audio_np).max())
+                logger.info("VAD: %d chunks, rms=%.4f peak=%.4f threshold=%.4f",
+                            audio_received, rms, peak, self._vad._threshold)
             if chunk.sample_rate != self._sample_rate:
                 audio_np = self._resample(audio_np, chunk.sample_rate, self._sample_rate)
 

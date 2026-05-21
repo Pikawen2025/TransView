@@ -88,6 +88,14 @@ class TranslatorApp(QApplication):
         self._tray.setContextMenu(menu)
         self._tray.show()
 
+        # Show startup notification
+        self._tray.showMessage(
+            "TransView 已启动",
+            "等待系统音频...\n右键托盘图标切换音频源",
+            QSystemTrayIcon.MessageIcon.Information,
+            2000,
+        )
+
     def _connect_pipeline(self):
         # Default: try loopback first, fall back to microphone
         mode = "loopback" if self._audio_capture.find_loopback_device() else "microphone"
@@ -95,6 +103,10 @@ class TranslatorApp(QApplication):
         if not started:
             print("Audio capture failed — pipeline running without audio input.")
             print("Right-click tray icon to configure audio source.")
+
+        # Show the overlay immediately so user knows app is running
+        self._overlay.show_subtitle("TransView 已启动", "等待音频...")
+
         self._update_timer = QTimer()
         self._update_timer.timeout.connect(self._poll_subtitles)
         self._update_timer.start(100)
