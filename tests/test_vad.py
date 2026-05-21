@@ -3,6 +3,7 @@ from src.pipeline.vad import VoiceActivityDetector
 
 
 def test_vad_detects_speech():
+    np.random.seed(42)
     detector = VoiceActivityDetector(sensitivity=0.5, silence_duration=0.3)
     sr = 16000
     speech = (np.random.randn(sr * 2) * 0.3).astype(np.float32)
