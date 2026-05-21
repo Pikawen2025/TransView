@@ -14,7 +14,7 @@ class VoiceActivityDetector:
     def __init__(self, sensitivity: float = 0.5, silence_duration: float = 0.5):
         self.sensitivity = sensitivity
         self.silence_duration = silence_duration
-        self._threshold = 0.02 + (1.0 - sensitivity) * 0.06
+        self._threshold = 0.005 + (1.0 - sensitivity) * 0.015
         self._sample_rate = 16000
         self._elapsed: float = 0.0
         self._speech_start: float | None = None
