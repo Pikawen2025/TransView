@@ -1,3 +1,5 @@
+from collections.abc import Iterator
+
 import numpy as np
 from faster_whisper import WhisperModel
 from src.pipeline.engines.base import BaseASREngine, SpeechSegment, TextSegment
@@ -5,7 +7,6 @@ from src.pipeline.engines.base import BaseASREngine, SpeechSegment, TextSegment
 
 class FasterWhisperEngine(BaseASREngine):
     def __init__(self, model_size: str = "medium", device: str = "auto", compute_type: str = "int8"):
-        self._model_size = model_size
         self._model = WhisperModel(model_size, device=device, compute_type=compute_type)
 
     def recognize(self, segment: SpeechSegment) -> TextSegment:
@@ -20,7 +21,7 @@ class FasterWhisperEngine(BaseASREngine):
             confidence=info.avg_log_prob,
         )
 
-    def recognize_stream(self, segments):
+    def recognize_stream(self, segments: Iterator[SpeechSegment]) -> Iterator[TextSegment]:
         for seg in segments:
             yield self.recognize(seg)
 
