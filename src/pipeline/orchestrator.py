@@ -226,6 +226,9 @@ class PipelineOrchestrator:
         from collections import deque
         audio_buffer: deque = deque()
         audio_received = 0
+        rel_start: float | None = None  # first chunk wall-clock timestamp
+
+        self._vad.reset()
 
         while self._running:
             try:
@@ -237,6 +240,7 @@ class PipelineOrchestrator:
             if audio_received == 1:
                 logger.info("VAD: first audio chunk received (rate=%d, len=%d)",
                             chunk.sample_rate, len(chunk.data))
+                rel_start = chunk.timestamp
 
             audio_np = np.frombuffer(chunk.data, dtype=np.float32)
 
@@ -248,8 +252,10 @@ class PipelineOrchestrator:
             if chunk.sample_rate != self._sample_rate:
                 audio_np = self._resample(audio_np, chunk.sample_rate, self._sample_rate)
 
-            audio_buffer.append((chunk.timestamp, audio_np))
-            cutoff = chunk.timestamp - 30.0
+            # Use relative time (seconds since first chunk) so VAD and buffer use same time domain
+            rel_time = chunk.timestamp - rel_start if rel_start else 0.0
+            audio_buffer.append((rel_time, audio_np))
+            cutoff = rel_time - 30.0
             while audio_buffer and audio_buffer[0][0] < cutoff:
                 audio_buffer.popleft()
 
