@@ -1,0 +1,31 @@
+pipeline:
+  asr:
+    engine: auto
+    model: medium
+    language: auto
+    online_priority: aliyun
+  translation:
+    engine: auto
+    target_lang: zh-CN
+    online_priority: deepseek
+  tts:
+    engine: edge-tts
+    voice: zh-CN-XiaoxiaoNeural
+    enabled: true
+  vad:
+    sensitivity: 0.5
+    silence_duration: 0.5
+
+display:
+  mode: overlay
+  subtitle_duration: 5
+  font_size: 20
+  opacity: 0.85
+
+api_keys:
+  aliyun_access_key: ""
+  aliyun_app_key: ""
+  iflytek_app_id: ""
+  iflytek_api_key: ""
+  deepseek_api_key: ""
+  volcengine_access_key: ""
