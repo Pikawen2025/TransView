@@ -38,6 +38,20 @@ class AudioCapture:
         self._callback = on_audio
         self._running = True
 
+        device = self._device or self.find_loopback_device()
+        if device is None:
+            print("Warning: No loopback audio device found.")
+            print("Audio capture not started. Enable Stereo Mix or install VB-Cable.")
+            print("App will run with tray icon only — right-click to configure.")
+            self._running = False
+            return False
+
+        # WASAPI devices rarely support 16000 Hz; use the device's native rate
+        dev_info = sd.query_devices(device)
+        native_rate = int(dev_info["default_samplerate"])
+        self._sample_rate = native_rate
+        blocksize = native_rate // 10
+
         def _callback(indata, frames, time, status):
             if status:
                 print(f"Audio status: {status}")
@@ -48,29 +62,26 @@ class AudioCapture:
             )
             on_audio(chunk)
 
-        device = self._device or self.find_loopback_device()
-        if device is None:
-            print("Warning: No loopback audio device found.")
-            print("Audio capture not started. Enable Stereo Mix or install VB-Cable.")
-            print("App will run with tray icon only — right-click to configure.")
-            self._running = False
-            return False
+        sample_rates = [native_rate, 44100, 48000]
+        for sr in sample_rates:
+            try:
+                self._stream = sd.InputStream(
+                    samplerate=sr,
+                    device=device,
+                    channels=2,
+                    callback=_callback,
+                    blocksize=sr // 10,
+                )
+                self._stream.start()
+                self._sample_rate = sr
+                print(f"Audio capture started on device {device} ({dev_info['name']}) at {sr} Hz")
+                return True
+            except Exception:
+                continue
 
-        try:
-            self._stream = sd.InputStream(
-                samplerate=self._sample_rate,
-                device=device,
-                channels=2,
-                callback=_callback,
-                blocksize=self._sample_rate // 10,
-            )
-            self._stream.start()
-            print(f"Audio capture started on device {device}")
-            return True
-        except Exception as e:
-            print(f"Warning: Could not open audio device: {e}")
-            self._running = False
-            return False
+        print(f"Warning: Could not open audio device {device} at any supported rate")
+        self._running = False
+        return False
 
     def stop(self):
         self._running = False
