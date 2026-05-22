@@ -12,9 +12,10 @@ display:
   subtitle_duration: 5
 pipeline:
   asr:
-    engine: faster-whisper
+    engine: sherpa-onnx
     language: en
-    model: medium
+    model: distil-small
+    model_dir: models
     online_priority: iflytek
   translation:
     engine: deepseek

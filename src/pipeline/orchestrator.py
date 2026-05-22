@@ -130,6 +130,17 @@ class PipelineOrchestrator:
                 model_size=cfg["model"],
                 language=None if lang == "auto" else lang,
             )
+        elif engine_name == "sherpa-onnx":
+            from src.pipeline.engines.asr_sherpa_onnx import SherpaOnnxEngine
+            lang = cfg.get("language", "auto")
+            model_dir = cfg.get("model_dir", "models")
+            logger.info("Loading sherpa-onnx model: %s (lang=%s, dir=%s)",
+                        cfg.get("model", "distil-small"), lang, model_dir)
+            return SherpaOnnxEngine(
+                model_size=cfg.get("model", "distil-small"),
+                language=None if lang == "auto" else lang,
+                model_dir=model_dir,
+            )
         elif engine_name == "aliyun":
             from src.pipeline.engines.asr_aliyun import AliyunASREngine
             keys = self._config["api_keys"]
@@ -158,19 +169,23 @@ class PipelineOrchestrator:
                     logger.info("Auto-selecting iFlytek ASR (online)")
                     from src.pipeline.engines.asr_iflytek import iFlytekASREngine
                     return iFlytekASREngine(keys["iflytek_app_id"], keys["iflytek_api_key"])
-            logger.info("Auto-selecting faster-whisper (local fallback)")
-            from src.pipeline.engines.asr_faster_whisper import FasterWhisperEngine
+            logger.info("Auto-selecting sherpa-onnx (local fallback)")
+            from src.pipeline.engines.asr_sherpa_onnx import SherpaOnnxEngine
             lang = cfg.get("language", "auto")
-            return FasterWhisperEngine(
-                model_size=cfg["model"],
+            model_dir = cfg.get("model_dir", "models")
+            return SherpaOnnxEngine(
+                model_size=cfg.get("model", "distil-small"),
                 language=None if lang == "auto" else lang,
+                model_dir=model_dir,
             )
         else:
-            from src.pipeline.engines.asr_faster_whisper import FasterWhisperEngine
+            from src.pipeline.engines.asr_sherpa_onnx import SherpaOnnxEngine
             lang = cfg.get("language", "auto")
-            return FasterWhisperEngine(
-                model_size=cfg["model"],
+            model_dir = cfg.get("model_dir", "models")
+            return SherpaOnnxEngine(
+                model_size=cfg.get("model", "distil-small"),
                 language=None if lang == "auto" else lang,
+                model_dir=model_dir,
             )
 
     def _select_translate_engine(self):
@@ -326,13 +341,14 @@ class PipelineOrchestrator:
                     logger.debug("ASR: empty recognition result, skipped (%d)", empty_count)
                     if (empty_count >= 3 and not _fallback_tried
                             and self._asr is not None and self._asr.is_online):
-                        logger.warning("ASR: online engine failing, falling back to faster-whisper")
-                        from src.pipeline.engines.asr_faster_whisper import FasterWhisperEngine
+                        logger.warning("ASR: online engine failing, falling back to local sherpa-onnx")
+                        from src.pipeline.engines.asr_sherpa_onnx import SherpaOnnxEngine
                         cfg = self._config["pipeline"]["asr"]
                         lang = cfg.get("language", "auto")
-                        self._asr = FasterWhisperEngine(
-                            model_size=cfg.get("model", "medium"),
+                        self._asr = SherpaOnnxEngine(
+                            model_size=cfg.get("model", "distil-small"),
                             language=None if lang == "auto" else lang,
+                            model_dir=cfg.get("model_dir", "models"),
                         )
                         _fallback_tried = True
                         empty_count = 0
