@@ -9,12 +9,22 @@ from src.pipeline.engines.base import BaseASREngine, SpeechSegment, TextSegment
 
 logger = logging.getLogger("pipeline")
 
-_MODEL_ALIASES = {
+_MODEL_ALIASES_EN = {
     "tiny": "sherpa-onnx-whisper-tiny.en",
     "base": "sherpa-onnx-whisper-base.en",
     "small": "sherpa-onnx-whisper-small.en",
+    "medium": "sherpa-onnx-whisper-medium.en",
     "distil-small": "sherpa-onnx-whisper-distil-small.en",
     "distil-medium": "sherpa-onnx-whisper-distil-medium.en",
+}
+
+# Multilingual models (99 langs, auto-detect). distil-* are English-only.
+_MODEL_ALIASES_MULTI = {
+    "tiny": "sherpa-onnx-whisper-tiny",
+    "base": "sherpa-onnx-whisper-base",
+    "small": "sherpa-onnx-whisper-small",
+    "medium": "sherpa-onnx-whisper-medium",
+    "large": "sherpa-onnx-whisper-large-v3",
 }
 
 
@@ -36,24 +46,36 @@ class SherpaOnnxEngine(BaseASREngine):
     def _ensure_loaded(self):
         if self._loaded:
             return
-        alias = _MODEL_ALIASES.get(self._model_size, self._model_size)
+
+        # .en models are English-only. For auto-detect or any non-English
+        # language (ja/ko/zh/etc.), use the multilingual model.
+        need_multilingual = self._language != "en"
+        if need_multilingual:
+            alias = _MODEL_ALIASES_MULTI.get(self._model_size)
+            if alias is None:
+                # distil-* models don't have multilingual variants, fall back to small
+                logger.info("sherpa-onnx: no multilingual %s, falling back to small", self._model_size)
+                alias = _MODEL_ALIASES_MULTI["small"]
+        else:
+            alias = _MODEL_ALIASES_EN.get(self._model_size)
+            if alias is None:
+                # No .en variant for this size (e.g., "large"), use multilingual
+                alias = _MODEL_ALIASES_MULTI.get(self._model_size, self._model_size)
+
         model_path = os.path.join(self._model_dir, alias)
-        tokens_path = os.path.join(model_path,
-                                   f"{alias.removeprefix('sherpa-onnx-whisper-')}-tokens.txt")
-        encoder_path = os.path.join(model_path,
-                                    f"{alias.removeprefix('sherpa-onnx-whisper-')}-encoder.int8.onnx")
-        decoder_path = os.path.join(model_path,
-                                    f"{alias.removeprefix('sherpa-onnx-whisper-')}-decoder.int8.onnx")
+
+        # Resolve token/filename prefix: strip "sherpa-onnx-whisper-" then optionally ".en"
+        _prefix = alias.removeprefix("sherpa-onnx-whisper-")
+
+        tokens_path = os.path.join(model_path, f"{_prefix}-tokens.txt")
+        encoder_path = os.path.join(model_path, f"{_prefix}-encoder.int8.onnx")
+        decoder_path = os.path.join(model_path, f"{_prefix}-decoder.int8.onnx")
 
         # Fallback to FP32 if INT8 not available
         if not os.path.isfile(encoder_path):
-            encoder_path = os.path.join(
-                model_path,
-                f"{alias.removeprefix('sherpa-onnx-whisper-')}-encoder.onnx")
+            encoder_path = os.path.join(model_path, f"{_prefix}-encoder.onnx")
         if not os.path.isfile(decoder_path):
-            decoder_path = os.path.join(
-                model_path,
-                f"{alias.removeprefix('sherpa-onnx-whisper-')}-decoder.onnx")
+            decoder_path = os.path.join(model_path, f"{_prefix}-decoder.onnx")
 
         # Auto-detect tokens file
         candidates = [f for f in os.listdir(model_path) if f.endswith("-tokens.txt")] if os.path.isdir(model_path) else []
@@ -61,16 +83,17 @@ class SherpaOnnxEngine(BaseASREngine):
             if candidates:
                 tokens_path = os.path.join(model_path, candidates[0])
 
-        lang = self._language or "en"
-        logger.info("sherpa-onnx: loading encoder=%s decoder=%s tokens=%s lang=%s",
+        # Pass None for auto language detection (multilingual models only)
+        lang = self._language
+        logger.info("sherpa-onnx: loading encoder=%s decoder=%s tokens=%s lang=%s multilingual=%s",
                     os.path.basename(encoder_path), os.path.basename(decoder_path),
-                    os.path.basename(tokens_path), lang)
+                    os.path.basename(tokens_path), lang or "auto", need_multilingual)
 
         self._recognizer = sherpa_onnx.OfflineRecognizer.from_whisper(
             encoder=encoder_path,
             decoder=decoder_path,
             tokens=tokens_path,
-            language=lang,
+            language=lang or "",
             task="transcribe",
             num_threads=4,
             provider="cpu",
@@ -97,9 +120,12 @@ class SherpaOnnxEngine(BaseASREngine):
         if text and text.startswith("<|") and text.endswith("|>"):
             text = ""
 
+        # sherpa-onnx returns detected language in stream.result when using
+        # multilingual models; fall back to configured language or "auto"
+        detected_lang = getattr(stream.result, "lang", None) or self._language or "auto"
         return TextSegment(
             text=text,
-            lang=self._language or "en",
+            lang=detected_lang,
             start_time=segment.start_time,
             end_time=segment.end_time,
             confidence=0.9 if text else 0.0,
@@ -111,7 +137,9 @@ class SherpaOnnxEngine(BaseASREngine):
 
     @property
     def supported_languages(self) -> list[str]:
-        return ["en", "zh", "ja", "de", "fr"]
+        if self._language is None:
+            return ["auto"]  # multilingual model, 99+ languages
+        return [self._language]
 
     @property
     def is_online(self) -> bool:

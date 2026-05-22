@@ -13,7 +13,7 @@ display:
 pipeline:
   asr:
     engine: sherpa-onnx
-    language: en
+    language: auto
     model: distil-small
     model_dir: models
     online_priority: iflytek

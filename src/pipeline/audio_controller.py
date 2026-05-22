@@ -16,20 +16,15 @@ class AudioController:
 
     def __init__(self):
         self._original_volume: float | None = None
-        self._duck_ratio = 0.2  # reduce to 20% during TTS
+        self._duck_ratio = 0.05  # reduce to 5% during TTS (near-mute)
         self._fade_duration = 0.15  # seconds for fade transition
         self._playback_stream: sd.OutputStream | None = None
         self._lock = threading.Lock()
 
     def _get_master_volume(self) -> float | None:
         try:
-            from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
-            from comtypes import CLSCTX_ALL
-
-            devices = AudioUtilities.GetSpeakers()
-            interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-            volume = interface.QueryInterface(IAudioEndpointVolume)
-            return volume.GetMasterVolumeLevelScalar()
+            from pycaw.pycaw import AudioUtilities
+            return AudioUtilities.GetSpeakers().EndpointVolume.GetMasterVolumeLevelScalar()
         except ImportError:
             return None
         except Exception:
@@ -38,13 +33,9 @@ class AudioController:
     def _set_master_volume(self, level: float) -> bool:
         """Set system master volume to *level* (0.0 to 1.0)."""
         try:
-            from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
-            from comtypes import CLSCTX_ALL
-
-            devices = AudioUtilities.GetSpeakers()
-            interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-            volume = interface.QueryInterface(IAudioEndpointVolume)
-            volume.SetMasterVolumeLevelScalar(max(0.0, min(1.0, level)), None)
+            from pycaw.pycaw import AudioUtilities
+            AudioUtilities.GetSpeakers().EndpointVolume.SetMasterVolumeLevelScalar(
+                max(0.0, min(1.0, level)), None)
             return True
         except Exception:
             return False
@@ -70,9 +61,16 @@ class AudioController:
 
             self._original_volume = self._get_master_volume()
             if self._original_volume is None:
-                return  # pycaw not available
+                import logging
+                logging.getLogger("pipeline").warning("Audio ducking: pycaw unavailable, cannot duck")
+                return
 
-            self._fade_to(self._original_volume * self._duck_ratio, self._fade_duration)
+            import logging
+            logger = logging.getLogger("pipeline")
+            target = self._original_volume * self._duck_ratio
+            logger.debug("Audio ducking: %.0f%% → %.0f%%",
+                         self._original_volume * 100, target * 100)
+            self._fade_to(target, self._fade_duration)
 
     def restore(self) -> None:
         """Restore system volume to original level after TTS finishes."""
@@ -80,12 +78,21 @@ class AudioController:
             if self._original_volume is None:
                 return
 
+            import logging
+            logger = logging.getLogger("pipeline")
+            logger.debug("Audio ducking: restoring to %.0f%%",
+                         self._original_volume * 100)
             self._fade_to(self._original_volume, self._fade_duration)
             self._original_volume = None
 
     def play_audio(self, audio: bytes, sample_rate: int = 24000,
                    channels: int = 2) -> None:
-        """Play synthesized TTS audio through speakers."""
+        """Play synthesized TTS audio through speakers.
+
+        System volume is NOT ducked — that would also attenuate the TTS
+        output.  The VAD loop already pauses during TTS to prevent the
+        feedback loop.
+        """
         if not audio:
             return
 
@@ -93,13 +100,11 @@ class AudioController:
         if channels == 2:
             audio_np = audio_np.reshape(-1, 2)
 
-        self.duck()
-
         try:
             sd.play(audio_np, samplerate=sample_rate)
             sd.wait()
-        finally:
-            self.restore()
+        except Exception:
+            pass
 
     def play_audio_async(self, audio: bytes, sample_rate: int = 24000) -> threading.Thread:
         """Play audio in background thread, returns the thread."""

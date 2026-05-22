@@ -40,7 +40,7 @@ class SettingsDialog(QDialog):
         layout = QFormLayout(w)
 
         self._asr_combo = QComboBox()
-        self._asr_combo.addItems(["auto", "faster-whisper", "aliyun", "iflytek"])
+        self._asr_combo.addItems(["auto", "sherpa-onnx", "faster-whisper", "aliyun", "iflytek"])
         self._asr_combo.setCurrentText(self._config["pipeline"]["asr"]["engine"])
         layout.addRow("ASR 引擎:", self._asr_combo)
 
@@ -49,8 +49,13 @@ class SettingsDialog(QDialog):
         self._asr_priority.setCurrentText(self._config["pipeline"]["asr"]["online_priority"])
         layout.addRow("ASR 在线优先:", self._asr_priority)
 
+        self._asr_lang_combo = QComboBox()
+        self._asr_lang_combo.addItems(["auto", "en", "zh", "ja", "ko", "de", "fr"])
+        self._asr_lang_combo.setCurrentText(self._config["pipeline"]["asr"].get("language", "auto"))
+        layout.addRow("ASR 语言:", self._asr_lang_combo)
+
         self._model_combo = QComboBox()
-        self._model_combo.addItems(["tiny", "base", "small", "medium", "large"])
+        self._model_combo.addItems(["distil-small", "distil-medium", "tiny", "base", "small", "medium", "large"])
         self._model_combo.setCurrentText(self._config["pipeline"]["asr"]["model"])
         layout.addRow("本地模型大小:", self._model_combo)
 
@@ -133,6 +138,7 @@ class SettingsDialog(QDialog):
 
     def _save(self):
         self._config["pipeline"]["asr"]["engine"] = self._asr_combo.currentText()
+        self._config["pipeline"]["asr"]["language"] = self._asr_lang_combo.currentText()
         self._config["pipeline"]["asr"]["online_priority"] = self._asr_priority.currentText()
         self._config["pipeline"]["asr"]["model"] = self._model_combo.currentText()
         self._config["pipeline"]["translation"]["engine"] = self._translate_combo.currentText()

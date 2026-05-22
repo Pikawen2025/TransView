@@ -263,6 +263,7 @@ class PipelineOrchestrator:
         audio_buffer: deque = deque()
         audio_received = 0
         rel_start: float | None = None
+        was_skipping = False  # track TTS gap for VAD/buffer reset
 
         self._vad.reset()
 
@@ -274,7 +275,19 @@ class PipelineOrchestrator:
 
             # Skip audio during TTS playback to prevent feedback loop
             if self._tts_playing.is_set():
+                was_skipping = True
                 continue
+
+            # After TTS gap, reset VAD and buffer so time domains stay aligned.
+            # During the gap, VAD's _elapsed didn't advance but buffer timestamps
+            # (wall-clock relative) jumped forward by the TTS duration.
+            if was_skipping:
+                was_skipping = False
+                audio_buffer.clear()
+                audio_received = 0
+                rel_start = None
+                self._vad.reset()
+                logger.debug("VAD: reset after TTS gap")
 
             audio_received += 1
             if audio_received == 1:
@@ -303,6 +316,10 @@ class PipelineOrchestrator:
             for seg in self._vad.process(audio_np, self._sample_rate):
                 seg_audio = self._extract_audio(audio_buffer, seg.start_time, seg.end_time)
                 if len(seg_audio) > 0:
+                    rms = float(np.sqrt(np.mean(seg_audio.astype(np.float64) ** 2)))
+                    # Skip near-silent segments — Whisper hallucinates on silence
+                    if rms < 0.01 and len(seg_audio) < self._sample_rate * 1:
+                        continue
                     speech_seg = SpeechSegment(
                         audio=seg_audio.tobytes(),
                         start_time=seg.start_time,
