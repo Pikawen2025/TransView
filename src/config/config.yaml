@@ -1,9 +1,9 @@
 api_keys:
-  aliyun_access_key: 
-  aliyun_app_key: 
-  deepseek_api_key: 
-  iflytek_api_key: 
-  iflytek_app_id: 
+  aliyun_access_key: ''
+  aliyun_app_key: ''
+  deepseek_api_key: ''
+  iflytek_api_key: ''
+  iflytek_app_id: ''
   volcengine_access_key: ''
 display:
   font_size: 20
