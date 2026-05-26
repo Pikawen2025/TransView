@@ -78,6 +78,10 @@ class SettingsDialog(QDialog):
         self._tts_enabled.setChecked(self._config["pipeline"]["tts"]["enabled"])
         layout.addRow("启用朗读:", self._tts_enabled)
 
+        self._duck_original = QCheckBox()
+        self._duck_original.setChecked(self._config["pipeline"]["tts"].get("duck_original", True))
+        layout.addRow("朗读时压低原声:", self._duck_original)
+
         return w
 
     def _create_display_tab(self) -> QWidget:
@@ -145,6 +149,7 @@ class SettingsDialog(QDialog):
         self._config["pipeline"]["translation"]["online_priority"] = self._translate_priority.currentText()
         self._config["pipeline"]["tts"]["engine"] = self._tts_combo.currentText()
         self._config["pipeline"]["tts"]["enabled"] = self._tts_enabled.isChecked()
+        self._config["pipeline"]["tts"]["duck_original"] = self._duck_original.isChecked()
         self._config["display"]["mode"] = self._mode_combo.currentText()
         self._config["display"]["subtitle_duration"] = self._duration_spin.value()
         self._config["display"]["font_size"] = self._font_spin.value()

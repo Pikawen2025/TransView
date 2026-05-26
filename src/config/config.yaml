@@ -27,6 +27,7 @@ pipeline:
     pitch: +0Hz
     rate: +10%
     voice: zh-CN-XiaoxiaoNeural
+    duck_original: true
   vad:
     sensitivity: 0.5
     silence_duration: 0.5

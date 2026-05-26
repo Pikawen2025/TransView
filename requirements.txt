@@ -13,3 +13,6 @@ pytest-qt>=4.2.0
 pycaw>=20230407
 comtypes>=1.2.0
 soundcard>=0.4.0
+sherpa-onnx>=1.10.0
+miniaudio>=1.59
+transformers>=4.30.0

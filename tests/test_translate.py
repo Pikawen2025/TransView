@@ -1,3 +1,5 @@
+from unittest.mock import patch, MagicMock
+import numpy as np
 import pytest
 from src.pipeline.engines.base import TextSegment
 from src.pipeline.engines.translate_nllb import NLLBEngine
@@ -26,8 +28,6 @@ def test_nllb_language_code_mapping():
 
 def test_nllb_translate_batch_trivial():
     """Test batch translation without loading the model (mock)."""
-    from unittest.mock import patch
-
     engine = NLLBEngine()
     segments = [
         TextSegment(text="hello", lang="en", start_time=0.0, end_time=1.0),
@@ -47,10 +47,23 @@ def test_nllb_translate_batch_trivial():
         assert mock_translate.call_count == 2
 
 
-@pytest.mark.skip(reason="NLLB model download required (1-3GB)")
 def test_nllb_english_to_chinese():
     engine = NLLBEngine()
     segment = TextSegment(text="hello world", lang="en", start_time=0.0, end_time=1.0)
+
+    mock_tokenizer = MagicMock()
+    mock_tokenizer.src_lang = None
+    mock_tokenizer.return_value = {"input_ids": MagicMock()}
+    mock_tokenizer.convert_tokens_to_ids.return_value = 256048
+
+    mock_model = MagicMock()
+    mock_model.generate.return_value = np.array([[256048, 5, 6]])
+
+    engine._model = mock_model
+    engine._tokenizer = mock_tokenizer
+    mock_tokenizer.decode.return_value = "你好世界"
+
     result = engine.translate(segment)
     assert result.lang_to == "zh"
-    assert len(result.translated) > 0
+    assert result.translated == "你好世界"
+    assert result.original == "hello world"

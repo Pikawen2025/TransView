@@ -1,5 +1,8 @@
+import logging
 import numpy as np
 from src.pipeline.engines.base import SpeechSegment
+
+logger = logging.getLogger("pipeline")
 
 
 class VoiceActivityDetector:
@@ -25,9 +28,7 @@ class VoiceActivityDetector:
         """Process an audio chunk and yield completed SpeechSegments.
 
         Yields a segment when trailing silence of sufficient duration
-        is detected after speech. Also yields a pending segment at the
-        end of the chunk if speech is still ongoing (to support single-
-        chunk batch processing).
+        is detected after speech.
 
         Parameters
         ----------
@@ -42,9 +43,8 @@ class VoiceActivityDetector:
             A detected speech segment with start_time and end_time.
         """
         if sample_rate != self._sample_rate:
-            # Resampling not required for tests; delegate to caller.
-            # In production, integrate librosa.resample here.
-            pass
+            logger.warning("VAD: expected sample_rate=%d, got=%d (caller should resample)",
+                           self._sample_rate, sample_rate)
 
         frame_size = self.FRAME_SIZE
         i = 0
@@ -65,7 +65,7 @@ class VoiceActivityDetector:
                 if self._silence_accum >= self.silence_duration:
                     if self._speech_end - self._speech_start > 0.15:
                         yield SpeechSegment(
-                            audio=audio[:0].tobytes(),  # placeholder
+                            audio=audio[:0].tobytes(),
                             start_time=self._speech_start,
                             end_time=self._speech_end,
                         )
@@ -75,13 +75,11 @@ class VoiceActivityDetector:
             self._elapsed += frame_duration
             i += frame_size
 
-        # End of chunk: do NOT yield mid-speech segments.
-        # Segments are only emitted after trailing silence (above)
-        # or when the max duration is reached to prevent unbounded buffering.
-        max_speech_dur = 4.0  # balance: enough context for ASR, acceptable latency
+        # End of chunk: only yield if max duration reached to prevent unbounded buffering.
+        max_speech_dur = 4.0
         if self._speech_start is not None and (self._elapsed - self._speech_start) > max_speech_dur:
             yield SpeechSegment(
-                audio=audio[:0].tobytes(),  # placeholder
+                audio=audio[:0].tobytes(),
                 start_time=self._speech_start,
                 end_time=self._elapsed,
             )

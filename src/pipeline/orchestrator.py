@@ -281,11 +281,13 @@ class PipelineOrchestrator:
             # After TTS gap, reset VAD and buffer so time domains stay aligned.
             # During the gap, VAD's _elapsed didn't advance but buffer timestamps
             # (wall-clock relative) jumped forward by the TTS duration.
+            # Resetting both ensures VAD._elapsed and buffer timestamps share
+            # the same relative reference starting from the next chunk.
             if was_skipping:
                 was_skipping = False
                 audio_buffer.clear()
                 audio_received = 0
-                rel_start = None
+                rel_start = None  # next chunk will set new reference
                 self._vad.reset()
                 logger.debug("VAD: reset after TTS gap")
 
@@ -335,8 +337,11 @@ class PipelineOrchestrator:
                 logger.info("VAD: detected %d speech segment(s)", speech_count)
 
     def _asr_loop(self) -> None:
+        import time
         empty_count = 0
+        error_count = 0
         _fallback_tried = False
+        last_network_check = time.time()
         while self._running:
             try:
                 segment = self._speech_queue.get(timeout=0.5)
@@ -347,7 +352,20 @@ class PipelineOrchestrator:
                 if self._asr is None:
                     self._asr = self._select_asr_engine()
                     logger.info("ASR engine loaded: %s", type(self._asr).__name__)
+
+                # Periodically recheck network to switch back to online engines
+                now = time.time()
+                if (self._config["pipeline"]["asr"]["engine"] == "auto"
+                        and not self._asr.is_online
+                        and now - last_network_check > 60):
+                    last_network_check = now
+                    if self._check_network():
+                        logger.info("ASR: network available, attempting online engine")
+                        self._asr = None
+                        _fallback_tried = False
+                        empty_count = 0
                 text_segment = self._asr.recognize(segment)
+                error_count = 0  # reset on success
                 if text_segment.text.strip():
                     logger.info("ASR: recognized text=%r lang=%s conf=%.2f",
                                 text_segment.text[:80], text_segment.lang, text_segment.confidence)
@@ -371,9 +389,18 @@ class PipelineOrchestrator:
                         empty_count = 0
                         logger.info("ASR engine loaded: %s", type(self._asr).__name__)
             except Exception as e:
-                logger.error("ASR error: %s: %s", type(e).__name__, e)
+                error_count += 1
+                logger.error("ASR error (%d consecutive): %s: %s", error_count, type(e).__name__, e)
+                if error_count >= 5:
+                    logger.warning("ASR: too many errors, resetting engine")
+                    self._asr = None
+                    error_count = 0
+                    _fallback_tried = False  # allow fallback on next attempt
 
     def _translate_loop(self) -> None:
+        import time
+        error_count = 0
+        last_network_check = time.time()
         while self._running:
             try:
                 segment = self._text_queue.get(timeout=0.5)
@@ -384,11 +411,28 @@ class PipelineOrchestrator:
                 if self._translator is None:
                     self._translator = self._select_translate_engine()
                     logger.info("Translation engine loaded: %s", type(self._translator).__name__)
+
+                # Periodically recheck network for auto mode
+                now = time.time()
+                if (self._config["pipeline"]["translation"]["engine"] == "auto"
+                        and not self._translator.is_online
+                        and now - last_network_check > 60):
+                    last_network_check = now
+                    if self._check_network():
+                        logger.info("Translation: network available, attempting online engine")
+                        self._translator = None
+                        error_count = 0
                 translated = self._translator.translate(segment)
+                error_count = 0  # reset on success
                 logger.info("Translate: %r → %r", segment.text[:60], translated.translated[:60])
                 self._translated_queue.put(translated)
             except Exception as e:
-                logger.error("Translation error: %s: %s", type(e).__name__, e)
+                error_count += 1
+                logger.error("Translation error (%d consecutive): %s: %s", error_count, type(e).__name__, e)
+                if error_count >= 5:
+                    logger.warning("Translation: too many errors, resetting engine")
+                    self._translator = None
+                    error_count = 0
 
     def _output_loop(self) -> None:
         while self._running:
@@ -406,32 +450,56 @@ class PipelineOrchestrator:
                     if self._tts:
                         logger.info("TTS engine loaded: %s", type(self._tts).__name__)
                 if self._tts is not None:
-                    try:
-                        logger.debug("TTS: synthesizing %d chars...",
-                                     len(segment.translated))
-                        self._tts_playing.set()  # pause VAD before synthesis+playback
-                        playback = self._tts.synthesize(segment)
-                        if playback.audio:
-                            logger.info("TTS: playing %d bytes PCM (%d Hz, %d ch)",
-                                        len(playback.audio),
-                                        playback.sample_rate,
-                                        playback.channels)
-                            # Play synchronously so subtitle stays in sync with voice
-                            self._play_with_ducking(playback)
-                        else:
-                            self._tts_playing.clear()
-                    except Exception as e:
-                        self._tts_playing.clear()
-                        logger.error("TTS error: %s: %s", type(e).__name__, e)
+                    t = threading.Thread(target=self._tts_worker, args=(segment,), daemon=True)
+                    t.start()
+
+    def _tts_worker(self, segment) -> None:
+        try:
+            logger.debug("TTS: synthesizing %d chars...", len(segment.translated))
+            self._tts_playing.set()  # pause VAD before synthesis+playback
+            playback = self._tts.synthesize(segment)
+            if playback.audio:
+                logger.info("TTS: playing %d bytes PCM (%d Hz, %d ch)",
+                            len(playback.audio), playback.sample_rate, playback.channels)
+                if self._config["pipeline"]["tts"].get("duck_original", True):
+                    self._duck_system_audio()
+                self._get_audio_ctrl().play_audio(playback.audio,
+                               sample_rate=playback.sample_rate,
+                               channels=playback.channels)
+            else:
+                logger.warning("TTS: empty audio for %r", segment.translated[:40])
+        except Exception as e:
+            logger.error("TTS error: %s: %s", type(e).__name__, e)
+        finally:
+            self._restore_system_audio()
+            self._tts_playing.clear()
+
+    def _get_audio_ctrl(self):
+        if not hasattr(self, '_audio_ctrl'):
+            from src.pipeline.audio_controller import AudioController
+            self._audio_ctrl = AudioController()
+        return self._audio_ctrl
+
+    def _duck_system_audio(self) -> None:
+        try:
+            self._get_audio_ctrl().duck()
+        except Exception as e:
+            logger.warning("Audio ducking failed: %s", e)
+
+    def _restore_system_audio(self) -> None:
+        try:
+            if hasattr(self, '_audio_ctrl'):
+                self._audio_ctrl.restore()
+        except Exception as e:
+            logger.warning("Audio restore failed: %s", e)
 
     def _play_with_ducking(self, playback) -> None:
         try:
-            from src.pipeline.audio_controller import AudioController
-            ctrl = AudioController()
-            ctrl.play_audio(playback.audio,
+            self._get_audio_ctrl().play_audio(playback.audio,
                            sample_rate=playback.sample_rate,
                            channels=playback.channels)
         except Exception as e:
             logger.error("Audio playback error: %s: %s", type(e).__name__, e)
         finally:
+            self._restore_system_audio()
             self._tts_playing.clear()

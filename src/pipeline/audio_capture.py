@@ -26,6 +26,8 @@ class AudioCapture:
     def start(self, on_audio: callable, mode: str = "loopback",
               device: int | None = None) -> bool:
         """Start WASAPI loopback capture. Returns True if capture started."""
+        if not self.find_loopback_device():
+            return False
         self._running = True
         self._loopback.start(on_audio)
         return True

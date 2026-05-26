@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 import numpy as np
 import pytest
@@ -17,7 +17,6 @@ def test_engine_creation(engine):
     assert "en" in engine.supported_languages
 
 
-@pytest.mark.skip(reason="model download required")
 def test_recognize_english_speech(engine):
     sr = 16000
     duration = 2
@@ -27,7 +26,17 @@ def test_recognize_english_speech(engine):
         start_time=0.0,
         end_time=duration,
     )
+
+    mock_seg = MagicMock()
+    mock_seg.text = "hello world"
+    mock_seg.no_speech_prob = 0.1
+    mock_info = MagicMock()
+    mock_info.language = "en"
+    mock_info.language_probability = 0.95
+    engine._model.transcribe.return_value = ([mock_seg], mock_info)
+
     result = engine.recognize(segment)
     assert isinstance(result.text, str)
-    assert result.lang in engine.supported_languages
-    assert result.confidence >= 0.0
+    assert result.text == "hello world"
+    assert result.lang == "en"
+    assert result.confidence == 0.95

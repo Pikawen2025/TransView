@@ -13,8 +13,8 @@ class SubtitleOverlay(QWidget):
         self._subtitle_duration = config["display"]["subtitle_duration"]
         self._init_ui()
         self._timer = QTimer()
-        self._timer.timeout.connect(self._clear_subtitle)
-        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._check_clear)
+        self._last_update: float = 0.0
 
     def _init_ui(self):
         self.setWindowFlags(
@@ -57,6 +57,7 @@ class SubtitleOverlay(QWidget):
             self.setGeometry(0, int(geo.height() * 0.75), geo.width(), int(geo.height() * 0.2))
 
     def show_subtitle(self, original: str, translated: str):
+        import time
         if self._mode == "overlay" or self._mode == "bilingual":
             self._original_label.setText(original)
         else:
@@ -65,12 +66,19 @@ class SubtitleOverlay(QWidget):
         if self._mode in ("overlay", "bilingual", "chinese-only"):
             self._translated_label.setText(translated)
 
+        self._last_update = time.time()
         self.show()
-        # Keep subtitle visible — cleared by next show_subtitle call or long timeout
-        self._timer.start(15000)  # 15s fallback clear
+        if not self._timer.isActive():
+            self._timer.start(1000)  # check every 1s
 
     def set_mode(self, mode: str):
         self._mode = mode
+
+    def _check_clear(self):
+        import time
+        if time.time() - self._last_update >= self._subtitle_duration:
+            self._clear_subtitle()
+            self._timer.stop()
 
     def _clear_subtitle(self):
         self._original_label.setText("")

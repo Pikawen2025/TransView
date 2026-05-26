@@ -21,6 +21,22 @@ class EdgeTTSEngine(BaseTTSEngine):
         self._pitch = pitch
 
     def synthesize(self, segment: TranslatedSegment) -> AudioPlayback:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop and loop.is_running():
+            # Cannot use asyncio.run() when a loop is already running (e.g. Qt main loop).
+            # Run in a new thread with its own event loop.
+            import concurrent.futures
+            def _run():
+                new_loop = asyncio.new_event_loop()
+                try:
+                    return new_loop.run_until_complete(self._async_synthesize(segment))
+                finally:
+                    new_loop.close()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                return pool.submit(_run).result()
         return asyncio.run(self._async_synthesize(segment))
 
     async def _async_synthesize(self, segment: TranslatedSegment) -> AudioPlayback:

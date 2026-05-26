@@ -40,21 +40,8 @@ class AudioController:
         except Exception:
             return False
 
-    def _fade_to(self, target: float, duration: float) -> None:
-        """Smoothly fade volume to *target* over *duration* seconds."""
-        current = self._get_master_volume()
-        if current is None:
-            return
-
-        steps = 10
-        step_time = duration / steps
-        for i in range(1, steps + 1):
-            level = current + (target - current) * (i / steps)
-            self._set_master_volume(level)
-            time.sleep(step_time)
-
     def duck(self) -> None:
-        """Duck system volume to low level before TTS plays."""
+        """Duck system volume instantly before TTS plays."""
         with self._lock:
             if self._original_volume is not None:
                 return  # already ducked
@@ -65,24 +52,16 @@ class AudioController:
                 logging.getLogger("pipeline").warning("Audio ducking: pycaw unavailable, cannot duck")
                 return
 
-            import logging
-            logger = logging.getLogger("pipeline")
             target = self._original_volume * self._duck_ratio
-            logger.debug("Audio ducking: %.0f%% → %.0f%%",
-                         self._original_volume * 100, target * 100)
-            self._fade_to(target, self._fade_duration)
+            self._set_master_volume(target)
 
     def restore(self) -> None:
-        """Restore system volume to original level after TTS finishes."""
+        """Restore system volume instantly after TTS finishes."""
         with self._lock:
             if self._original_volume is None:
                 return
 
-            import logging
-            logger = logging.getLogger("pipeline")
-            logger.debug("Audio ducking: restoring to %.0f%%",
-                         self._original_volume * 100)
-            self._fade_to(self._original_volume, self._fade_duration)
+            self._set_master_volume(self._original_volume)
             self._original_volume = None
 
     def play_audio(self, audio: bytes, sample_rate: int = 24000,

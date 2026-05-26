@@ -75,6 +75,11 @@ class TranslatorApp(QApplication):
         tts_action.setChecked(self._config["pipeline"]["tts"]["enabled"])
         tts_action.triggered.connect(lambda checked: self._toggle_tts(checked))
 
+        self._duck_action = menu.addAction("朗读时压低原声")
+        self._duck_action.setCheckable(True)
+        self._duck_action.setChecked(self._config["pipeline"]["tts"].get("duck_original", True))
+        self._duck_action.triggered.connect(lambda checked: self._toggle_duck(checked))
+
         menu.addSeparator()
 
         self._startup_action = menu.addAction("开机自启")
@@ -105,7 +110,10 @@ class TranslatorApp(QApplication):
     def _connect_pipeline(self):
         started = self._audio_capture.start(self._orchestrator.feed_audio, mode="loopback")
         if not started:
-            print("Audio capture failed — no loopback device available.")
+            self._overlay.show_subtitle("音频捕获失败", "未检测到系统音频回环设备")
+            self._tray.showMessage("启动失败", "未检测到 WASAPI 回环设备",
+                                   QSystemTrayIcon.MessageIcon.Warning, 5000)
+            return
         self._active = True
         self._update_tray_state()
 
@@ -219,6 +227,9 @@ class TranslatorApp(QApplication):
 
     def _toggle_tts(self, enabled: bool):
         self._config["pipeline"]["tts"]["enabled"] = enabled
+
+    def _toggle_duck(self, enabled: bool):
+        self._config["pipeline"]["tts"]["duck_original"] = enabled
 
     def _show_settings(self):
         dialog = SettingsDialog(self._config)
