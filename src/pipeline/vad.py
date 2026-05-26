@@ -5,6 +5,22 @@ from src.pipeline.engines.base import SpeechSegment
 logger = logging.getLogger("pipeline")
 
 
+def _highpass_filter(audio: np.ndarray, sample_rate: int, cutoff: float = 100.0) -> np.ndarray:
+    """First-order high-pass filter to remove low-frequency background noise (music, rumble)."""
+    try:
+        from scipy.signal import lfilter, butter
+        b, a = butter(1, cutoff / (sample_rate / 2), btype='high')
+        return lfilter(b, a, audio).astype(np.float32)
+    except ImportError:
+        # Vectorized FIR high-pass: subtract moving average (removes DC/low-freq)
+        window = max(3, int(sample_rate / cutoff))
+        if window % 2 == 0:
+            window += 1
+        kernel = np.ones(window, dtype=np.float64) / window
+        smoothed = np.convolve(audio.astype(np.float64), kernel, mode='same')
+        return (audio - smoothed).astype(np.float32)
+
+
 class VoiceActivityDetector:
     """Energy-based voice activity detector for streaming audio.
 
@@ -45,6 +61,10 @@ class VoiceActivityDetector:
         if sample_rate != self._sample_rate:
             logger.warning("VAD: expected sample_rate=%d, got=%d (caller should resample)",
                            self._sample_rate, sample_rate)
+
+        # High-pass filter: remove low-frequency background noise (music, rumble)
+        # 100Hz cutoff preserves speech (male fundamental ~85Hz) while cutting bass-heavy music
+        audio = _highpass_filter(audio, sample_rate, cutoff=100.0)
 
         frame_size = self.FRAME_SIZE
         i = 0

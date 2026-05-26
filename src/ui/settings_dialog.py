@@ -70,7 +70,7 @@ class SettingsDialog(QDialog):
         layout.addRow("翻译在线优先:", self._translate_priority)
 
         self._tts_combo = QComboBox()
-        self._tts_combo.addItems(["edge-tts", "pyttsx3", "aliyun", "iflytek"])
+        self._tts_combo.addItems(["edge-tts", "pyttsx3", "piper", "aliyun", "iflytek"])
         self._tts_combo.setCurrentText(self._config["pipeline"]["tts"]["engine"])
         layout.addRow("TTS 引擎:", self._tts_combo)
 

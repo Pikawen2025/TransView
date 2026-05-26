@@ -18,16 +18,16 @@ pipeline:
     model_dir: models
     online_priority: iflytek
   translation:
-    engine: deepseek
+    engine: nllb
     online_priority: deepseek
     target_lang: zh-CN
   tts:
     enabled: true
-    engine: edge-tts
+    engine: pyttsx3
     pitch: +0Hz
     rate: +10%
     voice: zh-CN-XiaoxiaoNeural
-    duck_original: true
+    duck_original: false
   vad:
     sensitivity: 0.5
     silence_duration: 0.5

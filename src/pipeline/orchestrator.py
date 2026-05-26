@@ -1,5 +1,6 @@
 import logging
 import queue
+import re
 import sys
 import threading
 
@@ -8,11 +9,29 @@ import numpy as np
 from src.pipeline.engines.base import AudioChunk, SpeechSegment
 from src.pipeline.vad import VoiceActivityDetector
 
+# Patterns for non-speech content that should not be translated/TTS'd
+_NON_SPEECH_RE = re.compile(
+    r"^\s*[\(\[（【].*?[\)\]）】]\s*$"  # entire text is in brackets, e.g. "(music)", "[noise]"
+    r"|^\s*[\(\[（【]"  # starts with open bracket
+    r"|[\)\]）】]\s*$"  # ends with close bracket
+    r"|^\s*\[?\s*BLANK\s*\]?\s*$",  # [BLANK] or BLANK
+    re.IGNORECASE,
+)
+_NON_SPEECH_KEYWORDS = {
+    "music", "noise", "silence", "applause", "laughter", "cheering",
+    "静寂", "音乐", "噪音", "掌声", "笑声", "欢呼",
+    "eerie", "background", "ambient", "soundtrack",
+    "blank", "birds", "chirping", "crinkling", "running",
+}
+
 logger = logging.getLogger("pipeline")
 logger.setLevel(logging.DEBUG)
 _handler = logging.StreamHandler(sys.stdout)
 _handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
 logger.addHandler(_handler)
+_file_handler = logging.FileHandler("pipeline.log", encoding="utf-8")
+_file_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+logger.addHandler(_file_handler)
 
 
 class PipelineOrchestrator:
@@ -62,6 +81,9 @@ class PipelineOrchestrator:
                      self._config["pipeline"]["translation"]["engine"],
                      self._config["pipeline"]["tts"]["engine"])
 
+        # Pre-load engines in background to avoid cold-start latency
+        threading.Thread(target=self._preload_engines, daemon=True, name="p-preload").start()
+
         self._threads = [
             threading.Thread(target=self._vad_loop, daemon=True, name="p-vad"),
             threading.Thread(target=self._asr_loop, daemon=True, name="p-asr"),
@@ -71,6 +93,27 @@ class PipelineOrchestrator:
         for t in self._threads:
             t.start()
         logger.info("Pipeline started — 4 threads running")
+
+    def _preload_engines(self) -> None:
+        """Pre-load ASR/translate/TTS engines in background to eliminate cold-start latency."""
+        import time
+        try:
+            t0 = time.monotonic()
+            if self._asr is None:
+                self._asr = self._select_asr_engine()
+                logger.info("Preloaded ASR: %s (%.1fs)", type(self._asr).__name__, time.monotonic() - t0)
+            t1 = time.monotonic()
+            if self._translator is None:
+                self._translator = self._select_translate_engine()
+                logger.info("Preloaded translate: %s (%.1fs)", type(self._translator).__name__, time.monotonic() - t1)
+            if self._tts_enabled and self._tts is None:
+                t2 = time.monotonic()
+                self._tts = self._select_tts_engine()
+                if self._tts:
+                    logger.info("Preloaded TTS: %s (%.1fs)", type(self._tts).__name__, time.monotonic() - t2)
+            logger.info("All engines preloaded in %.1fs", time.monotonic() - t0)
+        except Exception as e:
+            logger.error("Preload failed: %s", e)
 
     def stop(self) -> None:
         self._running = False
@@ -235,6 +278,9 @@ class PipelineOrchestrator:
         elif engine_name == "pyttsx3":
             from src.pipeline.engines.tts_pyttsx3 import Pyttsx3Engine
             return Pyttsx3Engine()
+        elif engine_name == "piper":
+            from src.pipeline.engines.tts_piper import PiperTTSEngine
+            return PiperTTSEngine()
         elif engine_name == "aliyun":
             from src.pipeline.engines.tts_aliyun import AliyunTTSEngine
             keys = self._config["api_keys"]
@@ -255,6 +301,18 @@ class PipelineOrchestrator:
             return True
         except OSError:
             return False
+
+    @staticmethod
+    def _is_non_speech(text: str) -> bool:
+        text = text.strip()
+        if not text:
+            return True
+        if _NON_SPEECH_RE.match(text):
+            return True
+        words = set(re.findall(r"[\w一-鿿]+", text.lower()))
+        if words and words <= _NON_SPEECH_KEYWORDS:
+            return True
+        return False
 
     # --- stage loops ---
 
@@ -320,7 +378,7 @@ class PipelineOrchestrator:
                 if len(seg_audio) > 0:
                     rms = float(np.sqrt(np.mean(seg_audio.astype(np.float64) ** 2)))
                     # Skip near-silent segments — Whisper hallucinates on silence
-                    if rms < 0.01 and len(seg_audio) < self._sample_rate * 1:
+                    if rms < 0.005 and len(seg_audio) < self._sample_rate * 1:
                         continue
                     speech_seg = SpeechSegment(
                         audio=seg_audio.tobytes(),
@@ -364,12 +422,17 @@ class PipelineOrchestrator:
                         self._asr = None
                         _fallback_tried = False
                         empty_count = 0
+                t0 = time.monotonic()
                 text_segment = self._asr.recognize(segment)
+                elapsed = time.monotonic() - t0
                 error_count = 0  # reset on success
                 if text_segment.text.strip():
-                    logger.info("ASR: recognized text=%r lang=%s conf=%.2f",
-                                text_segment.text[:80], text_segment.lang, text_segment.confidence)
-                    self._text_queue.put(text_segment)
+                    if self._is_non_speech(text_segment.text):
+                        logger.debug("ASR: skipped non-speech %r", text_segment.text[:60])
+                    else:
+                        logger.info("ASR (%.2fs): text=%r lang=%s conf=%.2f",
+                                    elapsed, text_segment.text[:80], text_segment.lang, text_segment.confidence)
+                        self._text_queue.put(text_segment)
                     empty_count = 0
                 else:
                     empty_count += 1
@@ -422,9 +485,11 @@ class PipelineOrchestrator:
                         logger.info("Translation: network available, attempting online engine")
                         self._translator = None
                         error_count = 0
+                t0 = time.monotonic()
                 translated = self._translator.translate(segment)
+                elapsed = time.monotonic() - t0
                 error_count = 0  # reset on success
-                logger.info("Translate: %r → %r", segment.text[:60], translated.translated[:60])
+                logger.info("Translate (%.2fs): %r → %r", elapsed, segment.text[:60], translated.translated[:60])
                 self._translated_queue.put(translated)
             except Exception as e:
                 error_count += 1
@@ -454,13 +519,15 @@ class PipelineOrchestrator:
                     t.start()
 
     def _tts_worker(self, segment) -> None:
+        import time
         try:
-            logger.debug("TTS: synthesizing %d chars...", len(segment.translated))
             self._tts_playing.set()  # pause VAD before synthesis+playback
+            t0 = time.monotonic()
             playback = self._tts.synthesize(segment)
+            synth_time = time.monotonic() - t0
             if playback.audio:
-                logger.info("TTS: playing %d bytes PCM (%d Hz, %d ch)",
-                            len(playback.audio), playback.sample_rate, playback.channels)
+                logger.info("TTS (%.2fs synth): playing %d bytes PCM (%d Hz, %d ch)",
+                            synth_time, len(playback.audio), playback.sample_rate, playback.channels)
                 if self._config["pipeline"]["tts"].get("duck_original", True):
                     self._duck_system_audio()
                 self._get_audio_ctrl().play_audio(playback.audio,
